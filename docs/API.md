@@ -1,0 +1,431 @@
+# API: обзор контракта 0.23.0
+
+Полное описание схем, полей и кодов ответов — в `api/openapi.yaml` исходного
+репозитория. Этот документ объясняет правила, которые действуют на всех
+эндпоинтах, и даёт карту по группам.
+
+Базовый URL — тот же origin, что у панели: контракт объявляет `servers: [/]`.
+Отдельного версионирования в пути нет; версия контракта сообщается в
+`GET /system/status` (`contractVersion`) и в заголовках сборки
+(`portal -version`).
+
+## Аутентификация
+
+Схема одна: серверная сессия в cookie.
+
+| Свойство | Значение |
+| --- | --- |
+| Cookie | `portalawg3_session` (имя меняется `PORTAL_AUTH_COOKIE_NAME`) |
+| Флаги | `HttpOnly`, `SameSite=Lax`, `Secure` при `PORTAL_AUTH_SECURE_COOKIES` |
+| Время жизни | `PORTAL_AUTH_SESSION_TTL`, по умолчанию 12 часов |
+| CSRF | заголовок `X-CSRF-Token` для всех небезопасных методов |
+| Источник токена | `GET /auth/me`, поле `csrfToken` |
+
+Небезопасный метод без сессии отвечает 401 `auth.required` или
+`auth.session_expired`. Небезопасный метод с сессией, но без верного CSRF —
+403 `auth.csrf_failed`. Если браузер прислал `Origin`, он должен совпадать с
+`Host` вместе с портом.
+
+Публичные операции объявлены в контракте как `security: []`: проверки
+`/healthz` и `/readyz`, вход (`/auth/providers`, `/auth/oidc/*`,
+`/auth/ldap/login`, `/auth/telegram/webapp`, `/auth/telegram/link`), шаги второго
+фактора, страница сброса `/auth/password/reset/{token}`. Подписанная ссылка на
+конфиг `/peers/{id}/config?link=...` тоже работает без сессии: токен в query —
+самостоятельное удостоверение.
+
+`/metrics` не входит в контракт: это служебный эндпоинт Prometheus, его не
+публикуют наружу.
+
+## Вход
+
+**LDAP.** `POST /auth/ldap/login` с логином и паролем.
+
+- Без второго фактора — 200, cookie сессии в ответе.
+- С включённым фактором — 202 с описанием челленджа, cookie
+  `portalawg3_mfa` на 5 минут и пустой список методов, которые ещё доступны.
+  Сессия создаётся только после фактора.
+- Ошибки: 401 `auth.invalid_credentials`, 423 `auth.mfa_locked` с
+  `details.retry_after_seconds`, 429 `auth.rate_limited`, 404
+  `auth.provider_disabled`, 503 `auth.provider_unavailable`.
+
+**OIDC.** `POST /auth/oidc/authorize` возвращает URL и ставит короткоживущую
+cookie со `state` и PKCE verifier. Браузер уходит на провайдера, провайдер
+возвращает его на `GET /auth/oidc/callback`; ответ 302 на
+`PORTAL_AUTH_REDIRECT_URL` с `auth=ok`, `auth=mfa` или `auth_error=<код>`.
+
+**Mini App.** `POST /auth/telegram/webapp` с `initData` возвращает сессию.
+Подпись проверяется токеном бота; данные старше 4 минут отклоняются. Коды
+ошибок: `auth.webapp_invalid`, `auth.telegram_not_linked`, `auth.rate_limited`.
+
+**Второй фактор.** Шаги:
+
+| Метод | Назначение |
+| --- | --- |
+| `GET /auth/mfa` | состояние фактора текущей сессии |
+| `POST /auth/mfa/totp/setup` | секрет и `otpauth://` для QR |
+| `POST /auth/mfa/totp/activate` | первый код, включение TOTP и выдача кодов восстановления |
+| `POST /auth/mfa/totp/verify` | завершение входа кодом TOTP |
+| `POST /auth/mfa/recovery` | завершение входа кодом восстановления |
+| `POST /auth/mfa/poll` | опрос решения по входу через Telegram |
+| `POST /auth/mfa/recovery/regenerate` | новый набор кодов |
+
+Четыре неверных кода блокируют аккаунт на час; блокировка снимается в панели или
+командой `portal mfa unlock <login>` на хосте.
+
+**Выход.** `POST /auth/logout` удаляет сессию и очищает cookie. Требует CSRF.
+
+## Ошибки
+
+Любая ошибка — объект `Error`:
+
+```json
+{
+  "code": "peer.not_found",
+  "message": "the peer does not exist",
+  "request_id": "0193f2d4-8a1b-7c3d-9e4f-5a6b7c8d9e0f",
+  "retryable": false
+}
+```
+
+`code` стабилен, `message` — для разработчика, `details` несёт контекст (имя
+зоны, список пиров, `retry_after_seconds`). Каждый ответ несёт `X-Request-ID`;
+то же значение попадает в лог и в аудит.
+
+Коды состояния не смешиваются:
+
+| Код | Смысл |
+| --- | --- |
+| 401 | сессии нет или она истекла |
+| 403 | роль или CSRF не позволяют действие |
+| 404 | объекта нет или он не виден вызывающему |
+| 409 | конфликт состояния: занятое имя, повторная операция, запрет по правилу |
+| 410 | одноразовая ссылка истекла или использована |
+| 413 | тело больше лимита |
+| 422 | входные данные не прошли проверку; `details` перечисляет поля |
+| 429 | сработал предел частоты; `retryable: true` |
+| 502 | провайдер IdP отказал в записи |
+| 503 | зависимость недоступна: база, IdP, бот, канал доставки |
+
+Группы кодов по префиксу: `auth.*`, `interface.*`, `peer.*`, `firewall.*`,
+`user.*`, `idp.*`, `password_reset.*`, `telegram.*`, `approval.*`, `artifact.*`,
+`import_v2.*`, `setup.*`, `validation.failed`, `service.unavailable`,
+`internal.error`. Полный список — в `api/openapi.yaml` в описаниях операций.
+
+## Пределы
+
+| Что | Значение |
+| --- | --- |
+| Тело запроса | 1 MiB, кроме загрузки установщика и базы импорта v2 |
+| Загрузка установщика | `PORTAL_ARTIFACTS_MAX_BYTES`, по умолчанию 256 MiB плюс 1 MiB на multipart |
+| Загрузка базы v2 | `PORTAL_IMPORT_V2_MAX_BYTES`, по умолчанию 64 MiB плюс 1 MiB на multipart |
+| Точки графика | не больше 2000 на окно; иначе 422 `validation.failed` |
+| Вход | 10 попыток на 5 минут на пару адрес и логин |
+| Шаги второго фактора | 3 попытки на 5 минут |
+| Страница сброса | 20 попыток на 10 минут на адрес |
+| Ротация ключей | 5 на пир в час |
+| Запрос подтверждения | ограничен на пир |
+| Массовые действия в панели | 50 объектов за одно действие (ограничение клиента) |
+
+Лимиты считаются в памяти процесса: после рестарта счётчики обнуляются.
+
+## Живые события (SSE)
+
+`GET /events` — поток Server-Sent Events для панели и Mini App. Это транспорт
+SPA, а не часть JSON-контракта: в `api/openapi.yaml` его нет, сгенерированные
+клиенты его не знают.
+
+| Свойство | Значение |
+| --- | --- |
+| Авторизация | обычная сессионная cookie; без сессии 401 JSON |
+| `Content-Type` | `text/event-stream; charset=utf-8` |
+| Кэш | `Cache-Control: no-store`, `X-Accel-Buffering: no` |
+| Переподключение | `retry: 3000` в начале потока |
+| Предел одного потока | 30 минут; затем клиент переподключается и сессия проверяется снова |
+| Heartbeat | событие `heartbeat` каждые 15 секунд |
+
+События:
+
+| Событие | Данные |
+| --- | --- |
+| `ready` | `{"at":"..."}` — поток открыт |
+| `change` | `{"resources":["peers"],"at":"..."}`, `id` — номер события |
+| `heartbeat` | `{"at":"..."}` |
+
+`change` называет только изменившиеся ресурсы: `peers`, `interfaces`,
+`firewall`, `users`, `audit`, `status`, `stats`, `files`. Ни имён пиров, ни
+ключей, ни логинов в payload нет: страница сама перечитывает свой API, который
+проверяет роль и владельца. Событие не заменяет права.
+
+`Last-Event-ID` сервер не использует: повторной доставки нет. После обрыва
+клиент открывает поток заново и перечитывает ресурсы своей страницы. Медленного
+подписчика сервер отключает, когда его буфер переполняется; это тот же путь:
+переподключение и полное перечитывание.
+
+## Группы эндпоинтов
+
+Роли в таблицах: `admin`, `operator`, `user` — роли панели; «владелец» — учётка,
+к которой привязан пир; «публичный» — без сессии; «любая» — любая роль с
+сессией. Везде, где объект не принадлежит вызывающему и роль не даёт доступа,
+ответ 404: наличие чужого объекта не раскрывается.
+
+### Система
+
+| Метод | Путь | Роли | Что делает |
+| --- | --- | --- | --- |
+| GET | `/healthz` | публичный | процесс жив, база не проверяется |
+| GET | `/readyz` | публичный | PostgreSQL и схема не ниже 18; иначе 503 |
+
+`/readyz` отвечает телом `{"status":"ready","checks":{"db":"ok"}}` или ошибкой
+`service.unavailable`. Причина отказа пишется в лог строкой
+`readiness check failed`.
+
+### Вход и сессии
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/auth/providers` | публичный |
+| POST | `/auth/oidc/authorize` | публичный |
+| GET | `/auth/oidc/callback` | публичный |
+| POST | `/auth/ldap/login` | публичный |
+| GET, POST | `/auth/password/reset/{token}` | публичный |
+| POST | `/auth/telegram/webapp` | публичный |
+| POST | `/auth/telegram/link` | публичный (сессия или cookie челленджа) |
+| DELETE | `/auth/telegram/link` | любая |
+| POST | `/auth/logout` | любая |
+| GET | `/auth/me` | любая |
+| GET | `/auth/mfa` | любая |
+| POST | `/auth/mfa/poll`, `/auth/mfa/totp/verify`, `/auth/mfa/totp/setup`, `/auth/mfa/totp/activate`, `/auth/mfa/recovery` | публичный с cookie челленджа |
+| POST | `/auth/mfa/recovery/regenerate` | любая |
+
+`GET /auth/me` возвращает пользователя, роль, срок сессии, состояние привязки
+чата, `csrfToken` и флаг `setupRequired` для пустого портала.
+
+### Интерфейсы
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/interfaces` | любая, список фильтруется |
+| GET | `/interfaces/{id}` | admin, operator (свои) |
+| POST | `/interfaces` | admin, operator |
+| PATCH | `/interfaces/{id}` | admin, operator (свои) |
+| DELETE | `/interfaces/{id}` | admin, operator (свои) |
+| POST | `/interfaces/{id}/apply` | admin, operator (свои) |
+| GET | `/interfaces/{id}/status` | admin, operator (свои) |
+| GET | `/interfaces/{id}/config` | admin, operator (свои) |
+| POST | `/interfaces/import/preview` | admin, operator |
+| POST | `/interfaces/import` | admin, operator |
+
+Удаление останавливает интерфейс и удаляет пиров; отказ остановки — 409
+`interface.stop_failed` с сохранением записи. Конфиг сервера содержит приватный
+ключ интерфейса. Поле `dns` интерфейса попадает строкой `DNS` в каждый клиентский
+конфиг; пустой массив означает отсутствие строки.
+
+`endpointHost` — хост, по которому клиенты подключаются к интерфейсу: домен,
+IPv4 или IPv6 без схемы, пути и порта. Пустое значение означает
+`PORTAL_ENDPOINT_HOST`; смена только этого поля не перезапускает интерфейс.
+Поле `dns` принимает до 8 адресов IPv4/IPv6; смена только `dns` тоже не
+перезапускает интерфейс.
+
+### Пиры
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/interfaces/{id}/peers` | admin, operator (свои) |
+| POST | `/interfaces/{id}/peers` | admin, operator (свои) |
+| GET | `/peers` | любая, плоский список по видимым пирам |
+| GET | `/peers/{id}` | admin, operator (свои интерфейсы), владелец |
+| PATCH | `/peers/{id}` | admin, operator (свои интерфейсы); владелец — только `enabled` |
+| DELETE | `/peers/{id}` | admin, operator (свои) |
+| GET | `/peers/{id}/config` | admin, владелец; подписанная ссылка без сессии |
+| POST | `/peers/{id}/config-links` | admin, владелец |
+| GET | `/peers/{id}/config/amnezia` | admin, владелец |
+| POST | `/peers/import/preview` | admin, operator |
+| POST | `/peers/import` | admin, operator |
+| POST | `/peers/{id}/rotate-keys` | admin, владелец |
+
+`GET /peers` — список, на котором работает роль `user` и Mini App: у `user`
+список интерфейсов пуст. `POST /peers/{id}/config-links` отдаёт ссылку на
+5 минут. Ротация с `confirmVia=telegram` отвечает 202 и ждёт решения владельца.
+
+`ownerUserId` в `POST` задаёт владельца нового пира: admin выбирает любой
+активный аккаунт, operator — только себя (иначе 403), роль `user` пиров не
+создаёт. В `PATCH` поле принимает только admin; переназначение отменяет
+ожидающие подтверждения прежнего владельца и сбрасывает выданный доступ, поэтому
+следующее подключение спросит нового владельца, а ключи и конфиг не меняются.
+Пир без владельца (импорт v2) получает владельца тем же `PATCH`. Ответы несут
+`ownerUserId` (null — владельца нет) и `interfaceName`: у роли `user` список
+интерфейсов пуст, и это единственный способ увидеть имя интерфейса.
+
+`expiresAt` в `POST` и `PATCH` принимает RFC 3339; в `PATCH` отсутствие поля
+сохраняет срок, пустая строка снимает его. Ответ всегда несёт вычисленный
+`expired`: срок задан и уже прошёл. Истёкший пир остаётся в базе и списке, но
+его ключ не попадает в работающий интерфейс. Планировщик портала раз в 30 секунд
+переприменяет затронутые интерфейсы и пишет `peer.expired` один раз на переход;
+продление снимает отметку и возвращает пира.
+
+`workSchedule` в `POST` и `PATCH` — массив окон
+`{days, start, end}`: дни 1–7 от понедельника, время `HH:MM` в поясе
+`PORTAL_TIMEZONE`. В `PATCH` отсутствие поля сохраняет расписание, пустой
+массив делает пира круглосуточным. Окно, у которого конец не позже начала,
+идёт через полночь и относится ко дню начала. Пересекающиеся окна (в том числе
+ночное окно Пн 20:00–08:00 и утреннее Вт 00:00–02:00), дни вне 1–7 и неверное
+время — 422 `validation.failed` с полем `workSchedule[i]…`. Ответ всегда несёт
+вычисленный `inSchedule`; пир вне окна остаётся в базе, списке и скачивании
+`.conf`, но его ключ не попадает в интерфейс. Вход и выход из окна не пишутся
+в аудит: переход виден в логе портала и в статусе интерфейса, а `peer.updated`
+с полем `work_schedule`
+фиксирует только изменение самого расписания.
+
+### Подтверждение подключений
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/telegram/status` | любая |
+| POST | `/peers/{id}/approval/request` | admin, владелец |
+| POST | `/peers/{id}/approval` | admin, владелец |
+
+`GET /telegram/status` отвечает `available` и причиной `not_configured` или
+`heartbeat_stale`. Устаревший heartbeat — состояние экрана, а не отказ:
+`POST /peers/{id}/approval/request` создаёт и сохраняет запрос, и approver
+отправит его, когда поднимется. Отказ 503 `telegram.unavailable` остаётся только
+для владельца без привязанного чата. Решение через API применяется и без
+активного запроса: панель и Mini App — резервные каналы, когда бот недоступен.
+Источник решения (`ui`, `webapp`, `telegram`) фиксируется в аудите.
+
+Аренда после подтверждения скользящая: `PORTAL_APPROVAL_GRANT_TTL` (30 минут)
+отсчитывается от последнего handshake, а не от решения. Пир в ответе несёт
+`online` и `lastHandshakeAt`: индикатор считается по
+`PORTAL_STATS_SESSION_TIMEOUT` и не совпадает с арендой. Поле
+`approval.request` заполнено активным запросом, пока он ждёт ответа, и `null`
+после истечения или решения.
+
+### Файервол
+
+Все операции — `admin`.
+
+| Метод | Путь |
+| --- | --- |
+| GET | `/firewall/status` |
+| POST | `/firewall/reload` |
+| GET, POST | `/firewall/zones` |
+| GET, PATCH, DELETE | `/firewall/zones/{id}` |
+| GET, POST | `/firewall/rules` |
+| PATCH, DELETE | `/firewall/rules/{id}` |
+| GET, POST | `/firewall/nat` |
+| DELETE | `/firewall/nat/{id}` |
+
+В режиме `config` записи отвечают 409 `firewall.mode_read_only`, объекты из файла
+— 409 `firewall.rule_read_only`. Переприменение с ошибкой оставляет прежний
+набор активным.
+
+### Учётные записи
+
+Все операции — `admin`.
+
+| Метод | Путь | Право записи |
+| --- | --- | --- |
+| GET | `/admin/idp/capabilities` | — |
+| GET | `/admin/users` | — |
+| POST | `/admin/users` | `PORTAL_IDP_CAN_CREATE` |
+| PATCH | `/admin/users/{id}` | отключение и фактор — без права; роль — `PORTAL_IDP_CAN_MANAGE_GROUPS` |
+| DELETE | `/admin/users/{id}` | `PORTAL_IDP_CAN_DELETE` |
+| PUT | `/admin/users/{id}/role` | `PORTAL_IDP_CAN_MANAGE_GROUPS` |
+| POST | `/admin/users/{id}/password/reset` | `PORTAL_IDP_CAN_RESET_PASSWORD` |
+| POST, DELETE | `/admin/users/{id}/telegram` | — |
+| POST | `/admin/users/{id}/mfa/disable` | — |
+| POST | `/admin/users/{id}/mfa/unlock` | — |
+| POST | `/admin/users/{id}/mfa/recovery/regenerate` | — |
+
+`GET /admin/idp/capabilities` возвращает флаги `canCreate`, `canResetPassword`,
+`canManageGroups`, `canDelete`, `resetLink` и `accountUrl`. Панель показывает
+только разрешённые действия. Операция без права отвечает 403
+`idp.write_disabled`, кроме удаления: там 409.
+
+### Статистика
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/stats/summary` | admin |
+| GET | `/stats/series` | admin, operator, user |
+| GET | `/stats/peers` | admin, operator, user |
+| GET | `/stats/interfaces` | admin, operator; `user` получает пустой список |
+| GET | `/interfaces/{id}/traffic` | admin, operator (свои) |
+| GET | `/interfaces/{id}/traffic/series` | admin, operator (свои) |
+| GET | `/peers/{id}/traffic` | admin, operator (свои), владелец |
+| GET | `/peers/{id}/traffic/series` | admin, operator (свои), владелец |
+| GET | `/peers/{id}/sessions` | admin, operator (свои), владелец |
+
+Параметры периода: `period` = `24h`, `7d`, `30d`. Сортировка таблиц: `sort` =
+`name`, `received`, `sent`; `order` = `asc`, `desc`. Порядок задаётся в SQL.
+Чужой `interfaceId` даёт пустой результат, не 404.
+
+### Аудит и состояние
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/audit` | admin |
+| GET | `/system/status` | admin |
+
+`GET /audit` принимает `actor`, `action`, `resource`, `from`, `to`, `limit`,
+`offset`; `from` включительно, `to` исключительно, оба RFC 3339. `total`
+считает все совпадения, а не страницу. Чтение аудита не создаёт событий.
+
+`GET /system/status` собирает `healthz`, `readyz`, число интерфейсов и пиров,
+состояние файервола, heartbeat бота, версию схемы и контракта, трафик за всё
+время.
+
+### Мастер первого запуска
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/setup` | admin |
+| POST | `/setup/step` | admin |
+
+Шаги: `admin`, `provider`, `interface`, `data`, `verify`. Шаг, который портал уже
+видит выполненным, отвечает `done` с пометкой `detected`. После завершения
+мастера шаги отвечают 409 `setup.completed`. Повтор шага идемпотентен.
+
+### Каталог файлов
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| GET | `/system/artifacts` | admin, operator |
+| POST | `/system/artifacts` | admin |
+| GET | `/system/artifacts/{id}/download` | admin, operator |
+
+Загрузка — `multipart/form-data`. Ожидаемый sha256 можно передать полем
+`sha256`: при несовпадении ответ 422 `artifact.checksum_mismatch`. Имя файла —
+только базовое имя; путь и `..` отклоняются. Повтор релиза — 409
+`artifact.exists`.
+
+### Импорт v2
+
+| Метод | Путь | Роли |
+| --- | --- | --- |
+| POST | `/import/v2/preview` | admin |
+| POST | `/import/v2/run` | admin |
+
+Тело — `multipart/form-data` с частью `file` (база `.db`/`.sqlite`); у запуска
+есть ещё поле `acceptWarnings`. Портал стримит файл во временный каталог с
+правами `0600`, проверяет SQLite-магию и удаляет копию после ответа при любом
+исходе. Имя файла и `Content-Type` не используются. Лимит —
+`PORTAL_IMPORT_V2_MAX_BYTES` (64 МиБ по умолчанию): больше — 413
+`import_v2.too_large`, не SQLite — 422 `import_v2.source_invalid`.
+
+Запрос без тела — headless-путь: портал читает файл по
+`PORTAL_IMPORT_V2_PATH`. Без тела и без пути — 503
+`import_v2.source_unavailable`. Учётные записи не импортируются: интерфейсы и
+пиры получают `owner_user_id = NULL` и видны только администраторам.
+Предпросмотр ничего не пишет; запуск идёт одной транзакцией и идемпотентен.
+
+## Заголовки ответов
+
+| Заголовок | Где | Смысл |
+| --- | --- | --- |
+| `X-Request-ID` | все ответы | идентификатор запроса для логов и аудита |
+| `Vary: Accept` | общие пути SPA и API | один URL отдаёт HTML или JSON |
+| `Cache-Control: no-store` | `index.html` и API | ответы не кешируются |
+| `Cache-Control: public, max-age=31536000, immutable` | `/assets/*` | файл с хешем в имени |
+| `Content-Security-Policy` | все ответы | запрет всего, кроме собственных ресурсов; HTML дополнительно разрешает кадры Telegram |
+| `X-Frame-Options: DENY` | JSON и ассеты | кроме HTML |
+| `Strict-Transport-Security` | все ответы | год, включая поддомены |
