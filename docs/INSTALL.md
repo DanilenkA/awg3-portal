@@ -158,6 +158,7 @@ sudo chmod 0600 /etc/portalawg3/secret.key /etc/portalawg3/db.dsn /etc/portalawg
 | Переменная | Пример | Смысл |
 | --- | --- | --- |
 | `PORTAL_HTTP_ADDR` | `127.0.0.1:8080` | адрес API |
+| `PORTAL_METRICS_ADDR` | `127.0.0.1:9090` | loopback-адрес скрейпа `/metrics`; пусто — listener выключен |
 | `PORTAL_DB_DSN_FILE` | `/etc/portalawg3/db.dsn` | DSN из файла |
 | `PORTAL_SECRET_KEY_FILE` | `/etc/portalawg3/secret.key` | мастер-ключ |
 | `PORTAL_PUBLIC_URL` | `https://vpn.example.com` | внешний адрес: ссылки на конфиги и страницу сброса |
@@ -204,6 +205,7 @@ PORTAL_TELEGRAM_PROFILE=/usr/local/deploy/telegram-bot.yaml
 | Переменная | По умолчанию | Смысл |
 | --- | --- | --- |
 | `PORTAL_HTTP_ADDR` | `127.0.0.1:8080` | адрес HTTP-сервера, формат `host:port` |
+| `PORTAL_METRICS_ADDR` | `127.0.0.1:9090` | отдельный listener `/metrics`; только loopback, пусто — выключен |
 | `PORTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `PORTAL_SHUTDOWN_TIMEOUT` | `15s` | ожидание graceful shutdown |
 | `PORTAL_TIMEZONE` | системный пояс | IANA-пояс для расписаний пиров и пожеланий бота; пусто — пояс хоста |
@@ -448,9 +450,12 @@ sudo find /opt/portalawg3/frontend -type f -exec chmod 0644 {} +
 - остальное: `index.html`. Отсутствующий файл в `/assets/` отвечает 404 без
   подстановки HTML, иначе модуль закешировался бы на год как страница.
 
-HTML-ответ получает `Content-Security-Policy` с `frame-ancestors` для
-`web.telegram.org` и `*.telegram.org`, и с него снимается `X-Frame-Options`:
-иначе Mini App не открывается в iframe.
+HTML-ответ получает `Content-Security-Policy` панели: `script-src 'self'`,
+`connect-src 'self'`, `frame-ancestors 'none'`. Исключение — `/tma`: этому экрану
+разрешено `frame-ancestors` для `web.telegram.org` и `*.telegram.org`, и только с
+него снимается `X-Frame-Options`, иначе Mini App не открывается в iframe.
+Тема оформления подключается файлом `/theme-init.js`: встроенный `<script>` не
+прошёл бы через `script-src 'self'`.
 
 Пустой `PORTAL_SPA_DIR` оставляет портал в режиме только-API: статику тогда
 раздаёт прокси администратора по конфигурации из шага 10.
@@ -485,7 +490,9 @@ PostgreSQL доступен и схема не ниже 19; иначе 503 с к
    с `Host` при проверке CSRF; с `$host` порт теряется, и любая мутация получает
    403 `auth.csrf_failed`.
 4. `X-Forwarded-Proto: https`. Портал ставит `Secure` на cookie по умолчанию.
-5. `/metrics` не публикуется: на внешнем контуре он отвечает 404 или 403.
+5. `/metrics` не публикуется: портал отдаёт его отдельным listener на
+   `PORTAL_METRICS_ADDR` (по умолчанию `127.0.0.1:9090`), а публичный порт
+   отвечает 401 или 404. Правило прокси ниже оставлено как второй барьер.
 6. Лимит тела запроса на прокси выше лимита загрузки: установщик до 256 MiB
    плюс multipart-обвязка.
 
@@ -602,7 +609,8 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | Общий путь | `/peers` с `Accept: text/html` и с `Accept: application/json` | 200 `text/html` и 401 `application/json` |
 | Ассеты | `curl -sSI https://vpn.example.com/assets/<хеш>.js` | 200, `Cache-Control: public, max-age=31536000, immutable` |
 | API без сессии | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/peers` | 401 `application/json` |
-| Метрики снаружи | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/metrics` | 404 или 403 |
+| Метрики снаружи | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/metrics` | 401 или 404 |
+| Метрики изнутри | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9090/metrics` | 200, если listener включён |
 | Вход в панель | браузер, `/login`, учётка IdP | 202 для LDAP-входа, затем TOTP, затем панель |
 | CSRF | мутация в панели | 204, без 403 |
 | Интерфейс | создать интерфейс, `ip link show <kernel_name>` | link поднят, handshake идёт |

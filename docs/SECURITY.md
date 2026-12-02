@@ -30,14 +30,14 @@
 | захват аккаунта через сброс | одноразовая ссылка 15 минут, доставка только в привязанный чат, предел 20 попыток на 10 минут |
 | подмена `initData` Mini App | HMAC токеном бота, отказ данным старше 4 минут |
 | чтение чужого пира | фильтрация на сервере, чужой объект отвечает 404 |
-| доступ к `/metrics` снаружи | прокси закрывает путь, портал слушает локальный адрес |
+| доступ к `/metrics` снаружи | отдельный listener на `127.0.0.1:9090`; публичный порт отвечает 401/404 |
 | подмена установщика на диске | sha256 в метаданных, сверка перед каждой выдачей |
 | запись за пределы каталога файлов | принимается только базовое имя, путь и `..` отклоняются |
 | SSRF через настройки Keycloak | проверка URL: только `http`/`https`, без userinfo, query и fragment, loopback и `0.0.0.0` отклоняются |
 | переполнение тела запроса | 1 MiB по умолчанию, загрузка ограничена `PORTAL_ARTIFACTS_MAX_BYTES` |
 | подмена ответа API | CSP `default-src 'none'`, `nosniff`, `Referrer-Policy: no-referrer` |
-| кликджекинг панели | `X-Frame-Options: DENY` на JSON и ассетах |
-| iframe Mini App | CSP `frame-ancestors` только для `web.telegram.org` и `*.telegram.org` |
+| XSS в панели | CSP `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`; сторонние скрипты и утечка данных через `fetch`/`EventSource` запрещены |
+| кликджекинг панели | CSP `frame-ancestors 'none'` на всех экранах, кроме `/tma`; `X-Frame-Options: DENY` |
 
 Вне модели: компрометация хоста, компрометация IdP, злоумышленник с доступом к
 `secret.key` и дампу, атаки на сеть между порталом и PostgreSQL.
@@ -54,6 +54,10 @@
   только для локальной отладки.
 - Все небезопасные методы требуют `X-CSRF-Token`. Токен выдаёт `GET /auth/me`.
   Если браузер прислал `Origin`, он должен совпасть с `Host` с портом.
+- Cookie, которой нет в базе (восстановили дамп, отозвали сессию), считается
+  отсутствующей: вход и другие публичные методы работают без CSRF-токена,
+  который клиент уже не может получить. Валидная сессия сохраняет проверку, а
+  мутирующие authenticated-маршруты без токена по-прежнему отвечают 403.
 - Челлендж второго фактора живёт в отдельной cookie
   `portalawg3_mfa` 5 минут; сессия до прохождения фактора не создаётся.
 - Выход удаляет сессию на сервере, а не только cookie.
@@ -105,7 +109,10 @@
 - Если TLS-терминатор на другой ноде, портал слушает адрес, доступный ей, а
   файервол пропускает порт только с её адреса. Пример контура: `0.0.0.0:8080`
   плюс правило nftables, которое принимает порт только с адреса NLB.
-- `/metrics` не публикуется наружу.
+- `/metrics` не публикуется наружу. Скрейп отдаёт отдельный listener
+  `PORTAL_METRICS_ADDR` (по умолчанию `127.0.0.1:9090`, только loopback, пусто —
+  выключен). Публичный порт отвечает 401/404. Не слушайте его на внешнем
+  адресе: конфигурация отклоняет такой старт.
 - Файервол портала применяет таблицу `inet awgportal` и работает fail closed:
   без политики трафик не пропускается.
 - Anti-leak для клиентской зоны: приватные, служебные, multicast и link-local
@@ -116,15 +123,18 @@
 | Заголовок | Значение |
 | --- | --- |
 | `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` для JSON и ассетов |
-| `Content-Security-Policy` | `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` для HTML |
+| `Content-Security-Policy` | панель: `default-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` |
+| `Content-Security-Policy` | `/tma`: та же политика плюс `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` |
 | `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` |
 | `X-Content-Type-Options` | `nosniff` |
-| `X-Frame-Options` | `DENY`; снимается только с HTML-ответа SPA |
+| `X-Frame-Options` | `DENY`; снимается только с HTML-ответа `/tma` |
 | `Referrer-Policy` | `no-referrer` |
 | `Cache-Control` | `no-store` для API и `index.html`; `immutable` для `/assets/*` |
 
-HTML отдаётся с CSP без `default-src 'none'`, иначе панель не загрузит свои
-модули. Прокси не должен переопределять эти заголовки.
+Панель не грузит сторонние скрипты и не ходит запросами вне своего origin.
+Тема оформления вынесена в `/theme-init.js`: встроенный `<script>` не прошёл бы
+через `script-src 'self'`. Стили разрешают `'unsafe-inline'` только ради
+инлайновых `style`-атрибутов Vue. Прокси не должен переопределять эти заголовки.
 
 ## Аудит
 
@@ -141,7 +151,7 @@ HTML отдаётся с CSP без `default-src 'none'`, иначе панел�
 3. Все файлы в `/etc/portalawg3/` — `0600`, владелец `portalawg3`.
 4. `/etc/portalawg3` — `0750` с группой `portalawg3`.
 5. Прокси передаёт `Host $http_host` и `X-Forwarded-Proto https`.
-6. `/metrics` отвечает 404 или 403 снаружи.
+6. `/metrics` отвечает 401/404 снаружи и 200 на `127.0.0.1:9090` изнутри.
 7. Сертификат публичного CA, продление проверено `certbot renew --dry-run`.
 8. Портал не слушает внешний адрес без правила файервола.
 9. `PORTAL_IDP_WRITE=false`, если панель не должна менять каталог;
