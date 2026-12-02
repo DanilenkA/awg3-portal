@@ -3297,7 +3297,7 @@ paths:
         database names an owner, the preview reports it with
         import_v2.owners_not_transferred and per-row messages, not as an error.
 
-        Every key pair and every preshared key is re-issued (D12), so
+        Every key pair and every preshared key is re-issued, so
         configuration files exported from v2 stop working after the run. The
         preview reports this with keysReissued and notice.
       tags:
@@ -6950,7 +6950,7 @@ components:
           type: boolean
         keysReissued:
           type: boolean
-          description: Every key pair and preshared key is generated anew (D12).
+          description: Every key pair and preshared key is generated anew.
         notice:
           type: string
     V2AppliedInterface:
