@@ -16,7 +16,7 @@
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | администратор сервера | что делать, если |
 | [MIGRATION-V2.md](MIGRATION-V2.md) | администратор v2 | перенос данных из awg-portal 2.x |
 | [STATISTICS.md](STATISTICS.md) | администратор | периоды, агрегаты, retention |
-| [ROADMAP.md](ROADMAP.md) | владелец, архитектор | что закрыто в v1.1.0 и что осталось |
+| [ROADMAP.md](ROADMAP.md) | администратор, архитектор | что закрыто в v1.1.0 и что осталось |
 
 Порядок первого чтения: `INSTALL.md` → `IDP.md` → `TELEGRAM.md` → `ADMIN.md`.
 Остальное — по мере задач.

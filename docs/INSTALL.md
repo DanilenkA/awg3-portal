@@ -380,7 +380,7 @@ Telegram:
 
 ## Шаг 6. Миграции
 
-Схема поднимается до версии 19. Бандл не содержит SQL-файлов: их применяет
+Схема поднимается до версии 20. Бандл не содержит SQL-файлов: их применяет
 сам портал.
 
 ```bash
@@ -613,7 +613,7 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | --- | --- | --- |
 | Версия | `curl -sS http://127.0.0.1:8080/healthz` | 200, версия и коммит в теле |
 | Готовность | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz` | 200 |
-| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 19 |
+| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 20 |
 | Внешний вход | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/healthz` | 200 |
 | Mini App | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/tma` | 200 `text/html` |
 | Экран по прямому адресу | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Accept: text/html' https://vpn.example.com/login` | 200 `text/html` |

@@ -198,7 +198,7 @@ split-tunnel `AllowedIPs`, keepalive и DNS для сверки. Ключи и P
     "peers": [
       {
         "publicKey": "base64",
-        "name": "m4s-laptop-01",
+        "name": "office-laptop-01",
         "ownerUserId": "8f14e45f-ea6c-4c1f-9f0a-3f5f7c4a1b2d",
         "expiresAt": "2026-12-31T21:00:00Z",
         "disabled": false,

@@ -17,7 +17,7 @@ journalctl -u portalawg3 -n 50 --no-pager | grep "readiness check failed"
 | Префикс | Причина | Действие |
 | --- | --- | --- |
 | `database:` | PostgreSQL недоступен или неверный DSN | проверить `psql` с тем же DSN, службу PostgreSQL, права роли |
-| `schema:` | версия схемы ниже 19 | применить миграции: [UPGRADE.md](UPGRADE.md) |
+| `schema:` | версия схемы ниже 20 | применить миграции: [UPGRADE.md](UPGRADE.md) |
 
 `/healthz` при этом отвечает 200: он проверяет только процесс.
 
