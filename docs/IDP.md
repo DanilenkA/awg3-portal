@@ -121,8 +121,11 @@ PORTAL_LDAP_GROUP_BASE_DN=ou=groups,dc=example,dc=com
 
 ## AD DS
 
-AD DS не проверен на живом контроллере домена. Ниже — схема настройки и
-известные ограничения; считать её проверенной нельзя.
+Сброс пароля проверен на Windows Server AD DS (2026-12-02): замена
+`unicodePwd` по LDAPS проходит без `Constraint Violation`, `pwdLastSet=0`
+записывается, `temporary=false` даёт обычный вход. Создание учётки и запись
+роли на живом домене не прогонялись; их покрывает тест на AD-совместимом
+сервере. Ниже — схема настройки и известные ограничения.
 
 ```ini
 PORTAL_AUTH_MODE=ldap
@@ -158,7 +161,18 @@ PORTAL_LDAP_USER_GROUPS=awg3porta_users
 - Отдельный CA-файл не подключается: сертификат контроллера должен быть в
   системном хранилище доверия.
 - Пароль пишется только по LDAPS. По `ldap://` `unicodePwd` отклоняется.
+- Сброс пароля идёт операцией `replace unicodePwd`: новое значение в кавычках,
+  UTF-16 little endian. `delete unicodePwd` AD DS отклоняет с кодом 19
+  `Constraint Violation`, поэтому пара «delete + add» не используется.
+  Сброс чужого пароля — отдельное право «Reset user passwords and force
+  password change at next logon», одного `Write userPassword` для него мало.
 - Принудительная смена при первом входе — `pwdLastSet=0`, тоже только по LDAPS.
+  Это отдельный modify, он идёт после успешной записи пароля.
+- `pwdLastSet=0` действует только на учётках, у которых пароль может истечь.
+  Флаг `DONT_EXPIRE_PASSWORD` (0x10000 в `userAccountControl`, «Срок действия
+  пароля не ограничен») AD сохраняет, но на входе не требует смены. Портал
+  читает флаг и в этом случае отвечает `mustChangePassword: false`, чтобы не
+  обещать то, чего домен не сделает.
 - Ошибка записи приходит как 502 `idp.write_failed`; локальное состояние
   остаётся прежним.
 
@@ -281,7 +295,13 @@ PORTAL_IDP_CAN_DELETE=true
 `pwdLastSet=0`, OpenLDAP с `pwdReset=TRUE` (нужна схема и overlay `ppolicy`),
 Keycloak `temporary=true`. Если провайдер флаг не принял, ответ несёт
 `mustChangePassword: false`, и панель объясняет это администратору. Для osixia
-`pwdReset` без `ppolicy` не выставляется.
+`pwdReset` без `ppolicy` не выставляется. В AD DS флаг не действует на учётках
+с `DONT_EXPIRE_PASSWORD`: портал это видит и тоже отвечает
+`mustChangePassword: false`.
+
+В AD DS пароль меняется операцией `replace unicodePwd` по LDAPS, отдельным
+`modify` от `pwdLastSet=0`. Остальные режимы не менялись: OpenLDAP пишет
+`replace userPassword`.
 
 `mode=link` требует привязанного чата (409 `password_reset.telegram_required`),
 настроенного канала (409 `password_reset.channel_unavailable`) и
@@ -314,7 +334,8 @@ Keycloak `temporary=true`. Если провайдер флаг не приня�
 
 ## Ограничения
 
-- AD DS не проверен на живом контроллере домена.
+- На Windows AD DS проверен только сброс пароля. Создание учётки, смена роли и
+  удаление на живом домене не прогонялись.
 - Принудительная смена пароля зависит от политики каталога: без `ppolicy` в
   OpenLDAP флаг не выставляется.
 - Почта не отправляется: `PORTAL_SMTP_*` разбираются, канал отвечает

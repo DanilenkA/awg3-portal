@@ -89,8 +89,8 @@ sudo systemctl restart portalawg3
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.0.3-bundle.tar.gz
-cd portalawg3-v1.0.3
+tar -xzf portalawg3-v1.1.0-bundle.tar.gz
+cd portalawg3-v1.1.0
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -367,7 +367,7 @@ Telegram:
 
 ## Шаг 6. Миграции
 
-Схема поднимается до версии 18. Бандл не содержит SQL-файлов: их применяет
+Схема поднимается до версии 19. Бандл не содержит SQL-файлов: их применяет
 сам портал.
 
 ```bash
@@ -393,17 +393,17 @@ goose -dir migrations postgres "$DSN" up
 psql "$DSN" -Atc "select max(version_id) from goose_db_version"
 ```
 
-Ожидается `18`.
+Ожидается `19`.
 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.0.3
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.0.3/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.0.3/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.0.3/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.0.3/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.0.3/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.1.0
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.1.0/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.1.0/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -429,7 +429,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.0.3
+cd /tmp/portalawg3-v1.1.0
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
@@ -465,7 +465,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
 `/healthz` отвечает 200, пока жив процесс. `/readyz` отвечает 200, когда
-PostgreSQL доступен и схема не ниже 18; иначе 503 с кодом
+PostgreSQL доступен и схема не ниже 19; иначе 503 с кодом
 `service.unavailable`. Причина отказа пишется в журнал строкой
 `readiness check failed` с префиксом `database:` или `schema:`.
 
@@ -595,7 +595,7 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | --- | --- | --- |
 | Версия | `curl -sS http://127.0.0.1:8080/healthz` | 200, версия и коммит в теле |
 | Готовность | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz` | 200 |
-| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 18 |
+| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 19 |
 | Внешний вход | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/healthz` | 200 |
 | Mini App | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/tma` | 200 `text/html` |
 | Экран по прямому адресу | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Accept: text/html' https://vpn.example.com/login` | 200 `text/html` |

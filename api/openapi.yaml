@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: portalAWG3 API
-  version: 0.23.0
+  version: 0.25.0
   description: |
     HTTP contract of the portalAWG3 control plane.
 
@@ -109,7 +109,9 @@ paths:
       summary: List interfaces
       description: |
         Returns the interfaces visible to the caller: administrators see every
-        interface, operators only their own, and users get an empty list.
+        interface, operators the own ones and the ones granted to them, and
+        users get an empty list. Every row carries the access object with the
+        levels of the caller.
       tags:
         - interfaces
       responses:
@@ -442,6 +444,10 @@ paths:
         account as the owner; an unknown or disabled account answers 422 with
         the field ownerUserId. An omitted owner is the caller.
 
+        An operator without the ownership of the interface needs the
+        can_create_peers grant on it; the created peer belongs to the operator.
+        Without the grant the interface answers 404, with a read-only grant 403.
+
         Errors: peer.address_conflict, peer.public_key_conflict,
         validation.failed.
       tags:
@@ -473,11 +479,12 @@ paths:
       summary: List every peer the caller may see
       description: |
         One flat list across interfaces, filtered on the server: the admin sees
-        every peer, the operator and the user see only their own peers. The
-        items are the same objects as in GET /interfaces/{id}/peers, so the
-        interface of a peer is its interfaceId. An empty result is an empty
-        items array, not a 404. This is the list the Telegram Mini App and the
-        user role need, because GET /interfaces is empty for a user.
+        every peer, the operator the own peers and every peer of an interface
+        granted to the account, the user only the own peers. The items are the
+        same objects as in GET /interfaces/{id}/peers, so the interface of a
+        peer is its interfaceId. An empty result is an empty items array, not a
+        404. This is the list the Telegram Mini App and the user role need,
+        because GET /interfaces is empty for a user.
       tags:
         - peers
       responses:
@@ -528,6 +535,10 @@ paths:
         off cancels its pending approval requests and clears the grant, so
         switching it back on requires a new confirmation when approvalRequired
         is set. Any other field from such an owner answers 403.
+
+        An operator that does not own the peer but carries can_toggle_peers on
+        its interface may change only enabled as well; a read-only grant answers
+        403, and a peer of an interface without any grant answers 404.
 
         Only the admin reassigns a peer. ownerUserId of the operator or the user
         role answers 403, and the absence of the field keeps the current owner.
@@ -2640,6 +2651,119 @@ paths:
           $ref: "#/components/responses/ServiceUnavailable"
         "500":
           $ref: "#/components/responses/InternalError"
+  /admin/interfaces/{id}/grants:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The interface whose operator access is read.
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listInterfaceGrants
+      summary: Operator access to one interface
+      description: |
+        Admin only. Returns the operators of the node with the levels they have
+        on this interface, plus any other account that still carries a grant
+        there, so the administrator can take it away. An operator without a
+        grant keeps its place with the three levels off.
+      tags:
+        - admin
+      responses:
+        "200":
+          description: The accounts and their levels.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceGrantList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /admin/interfaces/{id}/grants/{userId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The interface the grant applies to.
+        schema:
+          type: string
+          format: uuid
+      - name: userId
+        in: path
+        required: true
+        description: The operator account that receives the levels.
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: setInterfaceGrant
+      summary: Grant an operator access to an interface
+      description: |
+        Admin only. Stores the three levels of one operator on one interface;
+        an existing grant is replaced. canView is implied: the server stores it
+        as true when canTogglePeers or canCreatePeers is on.
+
+        The target must be an active account with the operator role: any other
+        account answers 422 with the field userId. A grant is a portal
+        permission and never reaches the identity provider.
+
+        Errors: validation.failed.
+      tags:
+        - admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InterfaceGrantUpdate"
+      responses:
+        "200":
+          description: The stored levels.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceGrant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteInterfaceGrant
+      summary: Remove an operator grant
+      description: |
+        Admin only. Removes the levels of one account on the interface. An
+        already missing grant keeps the answer 204.
+      tags:
+        - admin
+      responses:
+        "204":
+          description: The account has no access to the interface.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /audit:
     get:
       operationId: listAuditEvents
@@ -3173,7 +3297,7 @@ paths:
         database names an owner, the preview reports it with
         import_v2.owners_not_transferred and per-row messages, not as an error.
 
-        Every key pair and every preshared key is re-issued, so
+        Every key pair and every preshared key is re-issued (D12), so
         configuration files exported from v2 stop working after the run. The
         preview reports this with keysReissued and notice.
       tags:
@@ -3745,6 +3869,7 @@ components:
         - awg
         - status
         - peerCount
+        - access
         - createdAt
         - updatedAt
       properties:
@@ -3803,6 +3928,8 @@ components:
         peerCount:
           type: integer
           minimum: 0
+        access:
+          $ref: "#/components/schemas/InterfaceAccess"
         lastError:
           type: string
         appliedAt:
@@ -3814,6 +3941,36 @@ components:
         updatedAt:
           type: string
           format: date-time
+    InterfaceAccess:
+      type: object
+      additionalProperties: false
+      required:
+        - owned
+        - canView
+        - canTogglePeers
+        - canCreatePeers
+      properties:
+        owned:
+          type: boolean
+          description: |
+            The caller owns the interface and keeps its full control: editing,
+            deletion, restart and the server configuration.
+        canView:
+          type: boolean
+          description: |
+            The caller may read the interface, its peers and its statistics.
+            True for the admin, the owner and any grant.
+        canTogglePeers:
+          type: boolean
+          description: |
+            The caller may switch any peer of the interface on and off. True for
+            the admin, the owner and a grant with canTogglePeers.
+        canCreatePeers:
+          type: boolean
+          description: |
+            The caller may create peers on the interface. True for the admin,
+            the owner and a grant with canCreatePeers. The created peer belongs
+            to the caller unless the admin names another owner.
     InterfaceList:
       type: object
       additionalProperties: false
@@ -3824,6 +3981,67 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Interface"
+    InterfaceGrant:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+        - login
+        - displayName
+        - role
+        - disabled
+        - canView
+        - canTogglePeers
+        - canCreatePeers
+      properties:
+        userId:
+          type: string
+          format: uuid
+        login:
+          type: string
+        displayName:
+          type: string
+        role:
+          $ref: "#/components/schemas/AuthRole"
+        disabled:
+          type: boolean
+          description: |
+            True when the account is switched off. A grant of a switched-off
+            account has no effect and stays visible, so the administrator can
+            remove it.
+        canView:
+          type: boolean
+        canTogglePeers:
+          type: boolean
+        canCreatePeers:
+          type: boolean
+    InterfaceGrantList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InterfaceGrant"
+    InterfaceGrantUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - canView
+        - canTogglePeers
+        - canCreatePeers
+      properties:
+        canView:
+          type: boolean
+          description: |
+            Read access. Implied by either of the other levels: the server
+            stores true when canTogglePeers or canCreatePeers is on.
+        canTogglePeers:
+          type: boolean
+        canCreatePeers:
+          type: boolean
     InterfaceCreate:
       type: object
       additionalProperties: false
@@ -4487,6 +4705,13 @@ components:
           type: boolean
         awg:
           $ref: "#/components/schemas/AwgParams"
+        dns:
+          type: array
+          description: |
+            Resolvers the client configurations of the interface will carry.
+            They come from the import manifest, not from the .conf files.
+          items:
+            type: string
     ImportedPeer:
       type: object
       additionalProperties: false
@@ -4539,6 +4764,109 @@ components:
         acceptWarnings:
           type: boolean
           default: false
+        metadata:
+          $ref: "#/components/schemas/ImportMetadata"
+    ImportMetadata:
+      type: object
+      additionalProperties: false
+      description: |
+        Optional manifest that carries the values a .conf cannot: the interface
+        DNS list and per-peer fields. It never holds a private key, a preshared
+        key, a public key, an address or an allowed IP; those come from the
+        files only, and the manifest cannot change them.
+      properties:
+        dns:
+          type: array
+          description: |
+            Resolvers of the interface. v3 stores DNS on the interface, so every
+            client configuration of the interface carries this list. A client
+            .conf DNS that differs from it is reported as import.dns_mismatch.
+          items:
+            type: string
+        peers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportPeerMetadata"
+    ImportPeerMetadata:
+      type: object
+      additionalProperties: false
+      required:
+        - publicKey
+      description: |
+        Fields of one peer, matched to the parsed peers by the public key
+        derived from the .conf files. A key that belongs to no parsed peer or
+        appears twice is an error. Omitted fields keep the value the .conf
+        produced; false for disabled and an empty list for workSchedule mean
+        the default, so they add nothing.
+      properties:
+        publicKey:
+          type: string
+          description: Base64 public key of the peer.
+        name:
+          type: string
+        ownerUserId:
+          type: string
+          format: uuid
+          description: |
+            Account the peer belongs to. An account that is missing or
+            disabled produces import.owner_unknown and the field is not
+            applied. The operator may name only itself.
+        expiresAt:
+          type: string
+          description: |
+            RFC 3339 deadline. Null or an empty string leaves the peer without a
+            deadline; a value in the past creates an already expired peer.
+        disabled:
+          type: boolean
+          default: false
+        workSchedule:
+          type: array
+          description: |
+            Weekly windows of the peer. Omitted or an empty list leaves the
+            peer working around the clock. The rules are those of create.
+          items:
+            $ref: "#/components/schemas/PeerWorkScheduleWindow"
+        notes:
+          type: string
+          description: |
+            Free-form note. Peers have no notes field in v3, so a non-empty
+            value produces import.metadata_unsupported and is not stored.
+    ImportMetadataPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - peers
+      properties:
+        peers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportPeerPlan"
+    ImportPeerPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - publicKey
+        - action
+      properties:
+        publicKey:
+          type: string
+        action:
+          type: string
+          enum:
+            - create
+            - update
+            - skip
+            - error
+          description: |
+            create: the manifest changes the peer that will be created. skip:
+            the manifest adds nothing to the peer. error: the entry cannot be
+            applied and blocks the run. update is reserved for a manifest run
+            against an existing interface; the current import always creates a
+            new one, so it is never produced.
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportMessage"
     InterfaceImportPreview:
       type: object
       additionalProperties: false
@@ -4563,6 +4891,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ImportMessage"
+        metadataPlan:
+          $ref: "#/components/schemas/ImportMetadataPlan"
     InterfaceImportResult:
       type: object
       additionalProperties: false
@@ -6620,7 +6950,7 @@ components:
           type: boolean
         keysReissued:
           type: boolean
-          description: Every key pair and preshared key is generated anew.
+          description: Every key pair and preshared key is generated anew (D12).
         notice:
           type: string
     V2AppliedInterface:

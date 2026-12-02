@@ -1,6 +1,6 @@
-# API: обзор контракта 0.23.0
+# API: обзор контракта 0.25.0
 
-Полное описание схем, полей и кодов ответов — в `api/openapi.yaml` исходного
+Полное описание схем, полей и кодов ответов — в `api/openapi.yaml` этого
 репозитория. Этот документ объясняет правила, которые действуют на всех
 эндпоинтах, и даёт карту по группам.
 
@@ -173,7 +173,7 @@ SPA, а не часть JSON-контракта: в `api/openapi.yaml` его н
 | Метод | Путь | Роли | Что делает |
 | --- | --- | --- | --- |
 | GET | `/healthz` | публичный | процесс жив, база не проверяется |
-| GET | `/readyz` | публичный | PostgreSQL и схема не ниже 18; иначе 503 |
+| GET | `/readyz` | публичный | PostgreSQL и схема не ниже 19; иначе 503 |
 
 `/readyz` отвечает телом `{"status":"ready","checks":{"db":"ok"}}` или ошибкой
 `service.unavailable`. Причина отказа пишется в лог строкой
@@ -205,15 +205,33 @@ SPA, а не часть JSON-контракта: в `api/openapi.yaml` его н
 | Метод | Путь | Роли |
 | --- | --- | --- |
 | GET | `/interfaces` | любая, список фильтруется |
-| GET | `/interfaces/{id}` | admin, operator (свои) |
+| GET | `/interfaces/{id}` | admin, operator (свои или грант `can_view`) |
 | POST | `/interfaces` | admin, operator |
 | PATCH | `/interfaces/{id}` | admin, operator (свои) |
 | DELETE | `/interfaces/{id}` | admin, operator (свои) |
 | POST | `/interfaces/{id}/apply` | admin, operator (свои) |
-| GET | `/interfaces/{id}/status` | admin, operator (свои) |
+| GET | `/interfaces/{id}/status` | admin, operator (свои или грант `can_view`) |
 | GET | `/interfaces/{id}/config` | admin, operator (свои) |
 | POST | `/interfaces/import/preview` | admin, operator |
 | POST | `/interfaces/import` | admin, operator |
+
+Каждый интерфейс в ответе несёт объект `access` (схема `InterfaceAccess`):
+`owned`, `canView`, `canTogglePeers`, `canCreatePeers`. У `admin` все уровни
+включены, `owned` означает фактического владельца; у `operator` уровни приходят
+из гранта на чужой интерфейс. `view` читает интерфейс, его пиры и статистику;
+`toggle` переключает любые пиры; `create` добавляет новых пиров, принадлежащих
+оператору. Ни один уровень не даёт прав на изменение интерфейса, удаление
+пиров, ротацию ключей или серверный конфиг: эти операции по-прежнему требуют
+владельца или `admin`.
+
+```json
+{
+  "owned": false,
+  "canView": true,
+  "canTogglePeers": true,
+  "canCreatePeers": false
+}
+```
 
 Удаление останавливает интерфейс и удаляет пиров; отказ остановки — 409
 `interface.stop_failed` с сохранением записи. Конфиг сервера содержит приватный
@@ -226,15 +244,48 @@ IPv4 или IPv6 без схемы, пути и порта. Пустое зна�
 Поле `dns` принимает до 8 адресов IPv4/IPv6; смена только `dns` тоже не
 перезапускает интерфейс.
 
+Импорт интерфейса принимает `config` (серверный `.conf`), `clientConfigs` и
+необязательный `metadata`. Клиентские файлы сопоставляются по публичному ключу,
+выведенному из приватного: из них переносятся `AllowedIPs` (split-tunnel
+сохраняется), `PersistentKeepalive` и DNS для сверки. Манифест закрывает то, чего
+в `.conf` нет: `dns` интерфейса и поля пиров `name`, `ownerUserId`, `expiresAt`,
+`disabled`, `workSchedule`, `notes`. Пиры сопоставляются только по `publicKey`;
+неизвестный или повторённый ключ — 422. Ключи, PSK, адреса и allowed IPs
+манифест не меняет. `notes` не хранится (у пиров нет поля) и даёт
+`import.metadata_unsupported`.
+
+Ответ preview несёт `metadataPlan` с действием `create`/`skip`/`error` по
+каждому пиру; `update` зарезервирован. Предупреждения блокируют запуск без
+`acceptWarnings: true`. Коды импорта:
+
+| Код | Смысл |
+| --- | --- |
+| `import.key_ignored` | ключ `.conf` не переносится (например, `Table`, `PostUp`) |
+| `import.key_unsupported` | неизвестный ключ `.conf` |
+| `import.allowed_ips_defaulted` | в клиентском файле нет `AllowedIPs`; остаётся full-tunnel |
+| `import.invalid_value` | значение ключа `.conf` не разобрано (порт, MTU, keepalive, ключ); поле отброшено |
+| `import.endpoint_ignored` | `Endpoint` выводится из интерфейса и не сохраняется |
+| `import.keepalive_mismatch` | серверный и клиентский keepalive расходятся; используется клиентский |
+| `import.allowed_ips_mismatch` | при привязке ключа к существующему пиру allowed IPs файла расходятся с сохранёнными; сохранённые остаются |
+| `import.dns_not_set` | DNS есть в файле, но в манифесте нет `dns` |
+| `import.dns_mismatch` | DNS файла расходится с `metadata.dns`; используется список интерфейса |
+| `import.dns_invalid` | в DNS файла есть значения, не являющиеся IP-адресами |
+| `import.metadata_key_unknown` | `publicKey` манифеста не найден среди файлов |
+| `import.metadata_key_duplicate` | ключ повторён в манифесте |
+| `import.metadata_owner_forbidden` | operator пытается назначить чужой аккаунт |
+| `import.owner_unknown` | аккаунт владельца не найден или отключён; поле не применено |
+| `import.metadata_invalid` | значение манифеста не прошло проверку |
+| `import.metadata_unsupported` | поле манифеста не хранится (`notes`) |
+
 ### Пиры
 
 | Метод | Путь | Роли |
 | --- | --- | --- |
-| GET | `/interfaces/{id}/peers` | admin, operator (свои) |
-| POST | `/interfaces/{id}/peers` | admin, operator (свои) |
+| GET | `/interfaces/{id}/peers` | admin, operator (свои или грант `can_view`) |
+| POST | `/interfaces/{id}/peers` | admin, operator (свои или грант `can_create_peers`) |
 | GET | `/peers` | любая, плоский список по видимым пирам |
-| GET | `/peers/{id}` | admin, operator (свои интерфейсы), владелец |
-| PATCH | `/peers/{id}` | admin, operator (свои интерфейсы); владелец — только `enabled` |
+| GET | `/peers/{id}` | admin, operator (свои интерфейсы или грант), владелец |
+| PATCH | `/peers/{id}` | admin, operator (свои интерфейсы); владелец — только `enabled`; грант `can_toggle_peers` — только `enabled` |
 | DELETE | `/peers/{id}` | admin, operator (свои) |
 | GET | `/peers/{id}/config` | admin, владелец; подписанная ссылка без сессии |
 | POST | `/peers/{id}/config-links` | admin, владелец |
@@ -335,6 +386,50 @@ IPv4 или IPv6 без схемы, пути и порта. Пустое зна�
 | POST | `/admin/users/{id}/mfa/disable` | — |
 | POST | `/admin/users/{id}/mfa/unlock` | — |
 | POST | `/admin/users/{id}/mfa/recovery/regenerate` | — |
+| GET | `/admin/interfaces/{id}/grants` | — |
+| PUT, DELETE | `/admin/interfaces/{id}/grants/{userId}` | — |
+
+Гранты интерфейса (`PUT`) принимают `canView`, `canTogglePeers`,
+`canCreatePeers`; `canView` подразумевается и хранится включённым, если включён
+любой другой уровень. Получатель — только активный аккаунт роли `operator`:
+другая роль или отключённый аккаунт отвечают 422 с полем `userId`. Гранты
+локальны для портала и не переносятся в IdP. Изменение пишется в аудит событием
+`user.interface_grant_changed` с интерфейсом и флагами.
+
+Объекты грантов:
+
+```json
+{
+  "userId": "8f14e45f-ea6c-4c1f-9f0a-3f5f7c4a1b2d",
+  "login": "ivanov",
+  "displayName": "Иван Иванов",
+  "role": "operator",
+  "disabled": false,
+  "canView": true,
+  "canTogglePeers": true,
+  "canCreatePeers": false
+}
+```
+
+`InterfaceGrantList` — `{"items": [...]}`: все операторы узла плюс аккаунты,
+у которых остался грант (например, после смены роли). Оператор без гранта
+приходит с тремя уровнями `false`. `InterfaceGrantUpdate` — те же три поля
+`canView`, `canTogglePeers`, `canCreatePeers`, все обязательны. `DELETE`
+идемпотентен: отсутствующего гранта отвечает 204. Ошибки: 404
+`interface.not_found` или `user.not_found`, 422 `validation.failed` с
+`details.violations[].field = "userId"`.
+
+Матрица грантов (владелец интерфейса и `admin` сохраняют полный контроль):
+
+| Действие | `view` | `toggle` | `create` |
+| --- | --- | --- | --- |
+| Читать интерфейс, его пиры и статистику | да | да | да |
+| `PATCH /peers/{id}` чужого пира | 403 | только `enabled` | 403 |
+| Создать пир на интерфейсе | 403 | 403 | да, владелец — оператор |
+| Удалить или ротировать чужой пир | 404 | 404 | 404 |
+| Изменить, удалить, применить интерфейс, серверный конфиг, импорт | 404 | 404 | 404 |
+| Подтверждение подключения, конфиг и config-link чужого пира | 404 | 404 | 404 |
+| `GET /stats/summary` | 403 | 403 | 403 |
 
 `GET /admin/idp/capabilities` возвращает флаги `canCreate`, `canResetPassword`,
 `canManageGroups`, `canDelete`, `resetLink` и `accountUrl`. Панель показывает
@@ -349,11 +444,11 @@ IPv4 или IPv6 без схемы, пути и порта. Пустое зна�
 | GET | `/stats/series` | admin, operator, user |
 | GET | `/stats/peers` | admin, operator, user |
 | GET | `/stats/interfaces` | admin, operator; `user` получает пустой список |
-| GET | `/interfaces/{id}/traffic` | admin, operator (свои) |
-| GET | `/interfaces/{id}/traffic/series` | admin, operator (свои) |
-| GET | `/peers/{id}/traffic` | admin, operator (свои), владелец |
-| GET | `/peers/{id}/traffic/series` | admin, operator (свои), владелец |
-| GET | `/peers/{id}/sessions` | admin, operator (свои), владелец |
+| GET | `/interfaces/{id}/traffic` | admin, operator (свои или грант `can_view`) |
+| GET | `/interfaces/{id}/traffic/series` | admin, operator (свои или грант `can_view`) |
+| GET | `/peers/{id}/traffic` | admin, operator (свои или грант), владелец |
+| GET | `/peers/{id}/traffic/series` | admin, operator (свои или грант), владелец |
+| GET | `/peers/{id}/sessions` | admin, operator (свои или грант), владелец |
 
 Параметры периода: `period` = `24h`, `7d`, `30d`. Сортировка таблиц: `sort` =
 `name`, `received`, `sent`; `order` = `asc`, `desc`. Порядок задаётся в SQL.
