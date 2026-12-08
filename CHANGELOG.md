@@ -3,6 +3,191 @@
 Список изменений по возможностям. Версия контракта API и версия схемы БД
 указаны в разделе релиза.
 
+## v1.2.0 — 2026-12-08
+
+Контракт API 0.33.0, схема БД 28. Крупнейшее изменение — HA-контур на двух
+нодах: второй бандл, `portal-agent`, data VIP, singleton-роли и lifecycle
+обновления. Одиночная установка остаётся профилем по умолчанию
+(`PORTAL_HA_ENABLED=false`) и HA-компонентов не требует.
+
+### Две поставки одного коммита
+
+- `make release` собирает single-бандл: портал, approver, `amneziawg-go`, SPA,
+  docs и обычные юниты. В нём нет `portal-agent`, keepalived, Angie-шаблонов и
+  HA-inventory.
+- `make release-ha` собирает оба архива: single и
+  `portalawg3-<версия>-ha-bundle.tar.gz` с `portal-agent`, его юнитом,
+  шаблонами keepalived/Angie, inventory и `docs/HA-*.md`.
+- Общие `portal`, `approver` и `amneziawg-go` в обоих архивах байт-в-байт
+  одинаковы; `ha-bundle-verify` это проверяет. `MANIFEST.json` фиксирует
+  `bundleType`, версии `portal`/`approver`/`agent`, контракт и диапазон схемы.
+- Один source-архив `portalawg3-<версия>-src.tar.gz` и один `SHA256SUMS` на
+  оба бандла. `bundle-verify`, `bundle-verify-ha`, `ha-bundle-verify` и
+  `release-check` проверяют состав, подпись и неизменность `dist`.
+
+### Web/API active/active
+
+- Обе ноды работают с одной базой через writer-endpoint HAProxy: сессии, CSRF,
+  окна лимитов входа и второго фактора, ключи идемпотентности лежат в
+  PostgreSQL. Отдельной репликации между нодами нет.
+- `LISTEN portal_changes` и `pg_notify` передают события SSE между нодами:
+  запись на одной ноде обновляет панель, открытую на другой. После
+  переподключения listener перечитывает все ресурсы.
+- `Idempotency-Key` для `POST`/`PUT`/`PATCH`/`DELETE`: повтор с тем же телом
+  отдаёт сохранённый ответ с `Idempotency-Replayed: true`, другое тело — 422
+  `idempotency.key_reused`, параллельный запрос — 409
+  `idempotency.in_progress`.
+- `POST /cluster/nodes/{id}/drain` переводит ноду в `draining`: `/readyz`
+  отвечает 503, через `PORTAL_HA_DRAIN_DELAY` закрываются SSE-потоки, затем
+  HTTP-сервер. `undrain` возвращает ноду в ротацию.
+- `GET /cluster`, `GET /cluster/nodes/{id}` и экран «Кластер»: режим `single`
+  или `ha`, реестр узлов, роли, VIP, операции и владение интерфейсами. В
+  одиночном режиме ответ честно `mode=single` с пустыми массивами.
+- Каждый ответ в HA несёт `X-Portal-Node` — идентификатор ответившей ноды.
+
+### Data plane: lease, epoch и data VIP
+
+- Интерфейс поднимает только владелец lease: захват идёт транзакцией с
+  `pg_advisory_xact_lock` и `FOR UPDATE`, `epoch` растёт при каждой смене
+  владельца. Перед изменением состава пиров или применением портал сверяет
+  `epoch`; при росте останавливает демоны (`fencing`).
+- Продление lease раз в 10 с при TTL 30 с. При недоступной базе владелец
+  переходит в `unsafe`: демоны живут, изменения не применяются, новый владелец
+  не появляется.
+- `Interface`, `InterfaceCreate` и `InterfaceUpdate` получили nullable
+  `vipAddress`: один IPv4-адрес без маски и порта. Пусто — общий
+  `PORTAL_HA_VIP_DATA`. Effective-адрес уникален среди интерфейсов, дубль
+  отклоняется 409 `interface.vip_address_conflict`, пересечение с
+  tunnel-подсетью — 422.
+- keepalived: один `vrrp_instance` на интерфейс/VIP, lease-скрипт без `weight`
+  плюс `init_fail`, поэтому VIP не поднимается до первого свежего
+  `lease-<vip>.ok`. `dataplane-<vip>.ok` остаётся подсказкой приоритета
+  (`weight 10`). VRRP идёт unicast по control-сети.
+- При недоступной БД lease-маркер не обновляется: через окно свежести
+  keepalived уходит в FAULT и снимает VIP. Адрес без подтверждённого lease не
+  держится. B1 (VIP раньше DNAT-шима и демона, `sendmmsg: EPERM`) закрыт
+  сбросом conntrack в окне активации и установкой шима до старта демонов.
+
+### portal-agent
+
+- Привилегированная служба узла на Unix-сокете `0600` с проверкой
+  `SO_PEERCRED`: запускает и останавливает демоны, строит NAT-шим
+  `awgportal_shim` (DNAT `VIP:port` на адрес ноды и SNAT обратного потока),
+  задаёт `ip rule` и таблицы маршрутов peer-сетей, пишет
+  `dataplane-<vip>.ok`, читает `notify_fifo` keepalived, выполняет
+  update/rollback/reboot.
+- Ограниченный набор capabilities, `NoNewPrivileges`, `ProtectSystem=strict`,
+  `RestrictNamespaces`, `RestrictAddressFamilies`, `UMask=0077`. Произвольные
+  команды агент не исполняет.
+- Точечные записи: `add_peer`/`remove_peer` меняют один ключ в запущенном
+  демоне и не сбрасывают handshake соседей. Создание, правка, отключение,
+  удаление, истечение, расписание и ротация идут этим путём; при отказе портал
+  откатывается к полной активации и логирует это.
+- При старте агент восстанавливает data plane из `state.json`, не дожидаясь
+  портала; штатная остановка снимает правила и останавливает демоны без
+  SIGKILL.
+- Firewall-таблица `inet awgportal` принадлежит только владельцу и снимается
+  при потере роли, если на узле не осталось активных интерфейсов.
+
+### Singleton-роли через lease
+
+- `approver` и фоновые задачи — singleton'ы: источник истины строка
+  `role_leases` с TTL, а не session advisory lock. Лидер каждый тик проверяет
+  владение по `role + node_id + epoch`, продлевает lease и отпускает её только
+  со своим epoch.
+- Потеря строки или чужой epoch даёт немедленный шаг вниз и событие
+  `cluster.role.lost`. Зависший advisory lock мёртвого backend переезд не
+  блокирует; lock остаётся ускорением штатной передачи.
+- `POST /cluster/roles/{role}/transfer` передаёт роль вручную; экран
+  «Кластер» показывает лидера и epoch.
+
+### Обновление, откат и перезагрузка
+
+- `POST /cluster/nodes/{id}/update|rollback|reboot` работают только на
+  standby: нода без data plane, без роли approver и не единственная онлайн.
+  Нода выходит из ротации, агент проверяет подпись, SHA256, `VERSION`,
+  `RELEASE.json` и диапазон схемы, ставит релиз, один раз выполняет
+  `portal migrate` и ждёт `/readyz`.
+- `portal migrate` поднимает `cluster_meta.schema.max` до применённой схемы в
+  том же advisory-lock; ручной `UPDATE` больше не нужен.
+- `POST /cluster/operations/{id}/cancel` отменяет update, reboot и rollback.
+  Отмена — терминальное состояние `cancelled`, не ошибка. Drain и undrain
+  отменяются противоположной операцией.
+- Исполнитель операции держит fence в `cluster_operations` (`executor_id`,
+  `executor_epoch`, `lease_expires_at`; TTL 30 с, heartbeat 10 с): каждая
+  запись состояния условна по epoch и фазе. Stale sweep на фоновом лидере
+  закрывает операцию пропавшей ноды, не считая нормальную перезагрузку
+  отказом.
+- Откат переключает симлинки на установленный релиз и не откатывает схему;
+  релиз, не поддерживающий текущую схему, отклоняется `schema_incompatible`.
+- `portal-agent` обновляется отдельным шагом на standby: автообновление агента
+  из API не выполняется.
+- Из источника обновлений портал читает только `SHA256SUMS`; автоустановка
+  выключена, установку запускает администратор.
+
+### Наблюдаемость HA
+
+- Владелец lease публикует реальный runtime в `interface_node_state`:
+  `running`, `pid`, `listen_port`, `peer_count`, `vip`, `lease_epoch`. Время
+  наблюдения ставит PostgreSQL, а не часы ноды.
+- Любая нода, включая standby, читает строку владельца: `stale`, когда строки
+  нет, epoch чужой или наблюдение старше `PORTAL_HA_STATUS_STALE_AFTER`
+  (30 с). При stale runtime нулевой, `running=false`, причина в
+  `staleReason`.
+- SSE публикует `cluster`, `interfaces` и `nodes` при изменении runtime;
+  переход в stale панель замечает 15-секундным fallback-опросом.
+- `GET /interfaces/{id}/ownership` отдаёт lease интерфейса; `GET /cluster`
+  показывает блок `network` со счётчиками шима и policy routing от агента и
+  честно помечает `source: agent|unavailable|unsupported`.
+
+### Безопасность
+
+- `PORTAL_TRUSTED_PROXIES`: CIDR обратных прокси (cloudflared, Angie, NLB).
+  Только от них портал читает `CF-Connecting-IP`, `X-Real-IP` и
+  `X-Forwarded-For`; с чужого адреса источником остаётся адрес соединения,
+  поэтому audit, лимиты входа, IP сессии и Mini App нельзя подделать
+  заголовком. Пусто — адрес соединения.
+- `secret.key` проверяется canary-отпечатком: нода с другим ключом не
+  стартует.
+- `RuntimeDirectoryPreserve=yes` в юните портала: остановка портала больше не
+  удаляет `/run/portalawg3` с сокетом агента и маркерами keepalived.
+- Окна лимитов входа и второго фактора в HA общие для обеих нод
+  (`auth_attempts`).
+
+### Схема и контракт
+
+- Восемь миграций: `00021_cluster_foundation`, `00022_auth_idempotency`,
+  `00023_interface_leases`, `00024_singletons_telegram`,
+  `00025_lifecycle_fence`, `00026_interface_vip`, `00027_observed_runtime`,
+  `00028_runtime_observed_at`. Схема 28, все миграции expand-only.
+- Контракт API 0.33.0: кластер, роли, операции, ownership, drain/undrain,
+  cancel, `vipAddress`, `Idempotency-Key`, `X-Portal-Node`. Полное описание —
+  `api/openapi.yaml`.
+
+### Приёмка HA
+
+- Живой прогон на двух нодах: 29 pass, 0 fail, 18 skip. Пройдены web-путь,
+  UDP через data VIP с живым клиентом во время ручного failover в обе
+  стороны, per-interface VIP, реальный runtime на standby и SSE, per-peer
+  записи, firewall при смене владельца, stop/start агента, reboot standby,
+  cancel в `draining`, DB outage (VIP снимается, демоны живут).
+- 18 skip: Patroni/etcd/HAProxy/PgBouncer, подписанный update и rollback,
+  agent update, offline-сценарии lifecycle и два sweeper. Причины — внешний
+  контур и отсутствие релизного ключа в тестовом контуре.
+- **99% не заявляется.** Внешняя БД без Patroni — единая точка отказа, power
+  fence в поставку не входит, split-brain дублирует web VIP, внешний путь до
+  data VIP проверяется у заказчика. 99,9% и третий узел продукт не обещает.
+
+### Исправления приёмки
+
+Серия H9-fix-1…13: кластерный API и drain при shutdown, runtime-каталог и
+policy rules, handshake и counters через агент, честный stale, lease-gated VIP,
+точечные записи пиров и уборка firewall, наблюдаемый runtime, резервация
+мёртвой цели и потолок схемы, документы production-контура, сброс conntrack в
+окне активации (B1), trusted proxies, повтор deactivate при `stale_epoch`,
+lease-based роли, а также ограничение readiness-проб и уборка застарелых
+lease-маркеров.
+
 ## v1.1.0 — 2026-12-02
 
 Контракт API 0.25.0, схема БД 20. Отдельного релиза v1.0.4 нет: исправления

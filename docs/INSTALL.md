@@ -7,10 +7,16 @@ Docker-образ портал не поставляет: это зона адм
 Проверенная комбинация: Ubuntu 24.04, ядро 6.x, nftables, PostgreSQL 18,
 systemd. Другие версии не проверялись.
 
+Это руководство описывает single-бандл: одна нода, без `portal-agent`,
+keepalived, VIP и HA-inventory. Две ноды ставятся из отдельного
+`portalawg3-<версия>-ha-bundle.tar.gz` по [HA-INSTALL.md](HA-INSTALL.md); оба
+бандла собираются из одного коммита и содержат одинаковые `portal`,
+`approver` и `amneziawg-go`.
+
 ## Что лежит в бандле
 
-Бандл поставляется как `portalawg3-<версия>-bundle.tar.gz`. Внутри каталог
-`portalawg3-<версия>/`:
+Бандл собирается `make release` и лежит в `dist/portalawg3-<версия>-bundle.tar.gz`.
+Внутри каталог `portalawg3-<версия>/`:
 
 | Путь | Назначение | Куда ставить |
 | --- | --- | --- |
@@ -32,8 +38,9 @@ systemd. Другие версии не проверялись.
 | Чего | Где взять |
 | --- | --- |
 | SQL-миграции | внутри бинаря портала, применяются через `PORTAL_DB_MIGRATE_ON_START` |
+| `portal-agent`, keepalived, Angie-шаблоны, HA-inventory | HA-бандл `portalawg3-<версия>-ha-bundle.tar.gz` и [HA-INSTALL.md](HA-INSTALL.md) |
 | Прокси, сертификат, IdP, PostgreSQL | инфраструктура администратора |
-| Docker-образ | собирается из исходного архива релиза |
+| Docker-образ | `make docker-build` из исходного архива релиза |
 
 ## Требования
 
@@ -82,15 +89,16 @@ sudo systemctl restart portalawg3
 | `/run/portalawg3/wg/` | portalawg3 | 0750 | UAPI-сокеты демонов, создаёт портал |
 | `/opt/portalawg3/frontend/` | root | 0755 | собранный SPA |
 
-`RuntimeDirectory=portalawg3` в юните создаёт `/run/portalawg3` при старте и
-удаляет при остановке. `StateDirectory=portalawg3` создаёт
-`/var/lib/portalawg3`.
+`RuntimeDirectory=portalawg3` в юните создаёт `/run/portalawg3` при старте.
+`RuntimeDirectoryPreserve=yes` оставляет каталог при остановке портала: в нём
+живёт сокет `portal-agent` и маркеры keepalived. Каталог исчезает только при
+перезагрузке. `StateDirectory=portalawg3` создаёт `/var/lib/portalawg3`.
 
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.1.0-bundle.tar.gz
-cd portalawg3-v1.1.0
+tar -xzf portalawg3-v1.2.0-bundle.tar.gz
+cd portalawg3-v1.2.0
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -206,6 +214,7 @@ PORTAL_TELEGRAM_PROFILE=/usr/local/deploy/telegram-bot.yaml
 | --- | --- | --- |
 | `PORTAL_HTTP_ADDR` | `127.0.0.1:8080` | адрес HTTP-сервера, формат `host:port` |
 | `PORTAL_METRICS_ADDR` | `127.0.0.1:9090` | отдельный listener `/metrics`; только loopback, пусто — выключен |
+| `PORTAL_TRUSTED_PROXIES` | пусто | CIDR-адреса обратного прокси (cloudflared, Angie, NLB) через запятую или пробел; только от них портал читает `CF-Connecting-IP`, `X-Real-IP` и `X-Forwarded-For`; пусто — адрес соединения |
 | `PORTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `PORTAL_SHUTDOWN_TIMEOUT` | `15s` | ожидание graceful shutdown |
 | `PORTAL_TIMEZONE` | системный пояс | IANA-пояс для расписаний пиров и пожеланий бота; пусто — пояс хоста |
@@ -228,6 +237,27 @@ PostgreSQL:
 | --- | --- | --- |
 | `PORTAL_SECRET_KEY` | нет | мастер-ключ, base64 из 32 байт; взаимоисключим с `_FILE` |
 | `PORTAL_SECRET_KEY_FILE` | нет | файл `0600` с мастер-ключом |
+
+HA (значения нужны только при `PORTAL_HA_ENABLED=true`; в одиночном режиме
+ни одно из них не обязательно):
+
+| Переменная | По умолчанию | Смысл |
+| --- | --- | --- |
+| `PORTAL_HA_ENABLED` | `false` | включает HA-профиль и проверки старта |
+| `PORTAL_NODE_ID` | нет | стабильный идентификатор узла, не `local` |
+| `PORTAL_HA_PEERS` | нет | другие узлы через запятую; себя включать нельзя |
+| `PORTAL_HA_LEASE_TTL` | `30s` | срок аренды без продления |
+| `PORTAL_HA_RENEW_INTERVAL` | `10s` | период продления, короче TTL |
+| `PORTAL_HA_STATUS_STALE_AFTER` | `30s` | возраст опубликованного runtime, после которого статус становится `stale`; больше `PORTAL_HA_RENEW_INTERVAL` |
+| `PORTAL_HA_DRAIN_DELAY` | `15s` | задержка draining |
+| `PORTAL_SCHEMA_MAX` | максимум бинаря (`28`) | потолок схемы, не выше встроенного в бинарь |
+| `PORTAL_HA_AGENT_SOCKET` | `/run/portalawg3/agent.sock` | сокет `portal-agent`; проверяется на старте |
+| `PORTAL_HA_VIP_WEB` | нет | внутренний адрес web-входа (NLB/vhost); портал его не программирует |
+| `PORTAL_HA_VIP_DATA` | нет | внутренний VIP data plane |
+
+Для production HA PostgreSQL обязателен: Patroni + etcd + HAProxy writer (или
+managed HA-кластер). Один PostgreSQL — только тестовый контур. PgBouncer не
+поддерживается: transaction pooling ломает `LISTEN` и session advisory locks.
 
 AmneziaWG:
 
@@ -265,7 +295,7 @@ AmneziaWG:
 
 Обе очистки выполняет тот же ежечасный проход, что и статистику: он запускается
 при старте и повторяется каждый час, числа удалённых строк попадают в строку
-`maintenance finished`. Текущая схема БД — 20; портал требует не ниже 20.
+`maintenance finished`.
 
 Каталог файлов и импорт:
 
@@ -380,7 +410,7 @@ Telegram:
 
 ## Шаг 6. Миграции
 
-Схема поднимается до версии 20. Бандл не содержит SQL-файлов: их применяет
+Схема поднимается до версии 28. Бандл не содержит SQL-файлов: их применяет
 сам портал.
 
 ```bash
@@ -406,17 +436,17 @@ goose -dir migrations postgres "$DSN" up
 psql "$DSN" -Atc "select max(version_id) from goose_db_version"
 ```
 
-Ожидается `20`.
+Ожидается `28`.
 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.1.0
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.1.0/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.1.0/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.1.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.2.0
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.2.0/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.2.0/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -442,7 +472,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.1.0
+cd /tmp/portalawg3-v1.2.0
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
@@ -469,7 +499,9 @@ HTML-ответ получает `Content-Security-Policy` панели: `script
 прошёл бы через `script-src 'self'`.
 
 Пустой `PORTAL_SPA_DIR` оставляет портал в режиме только-API: статику тогда
-раздаёт прокси администратора по конфигурации из шага 10.
+раздаёт прокси администратора по конфигурации из шага 10. Собранный SPA уже
+лежит в бандле; собирать его из исходников нужно только при работе с исходным
+архивом релиза (Node.js 24 или новее).
 
 ## Шаг 9. Первый запуск
 
@@ -481,7 +513,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
 `/healthz` отвечает 200, пока жив процесс. `/readyz` отвечает 200, когда
-PostgreSQL доступен и схема не ниже 20; иначе 503 с кодом
+PostgreSQL доступен и схема в диапазоне бинаря (1.2.0 — 28); иначе 503 с кодом
 `service.unavailable`. Причина отказа пишется в журнал строкой
 `readiness check failed` с префиксом `database:` или `schema:`.
 
@@ -551,6 +583,15 @@ server {
 `X-Frame-Options` прокси не ставит: Telegram открывает Mini App в iframe, а
 разрешение на кадры выдаёт CSP портала.
 
+Прокси передаёт адрес клиента заголовком, но портал верит заголовку только от
+доверенного peer'а. Задайте `PORTAL_TRUSTED_PROXIES` с адресом прокси:
+`127.0.0.1/32` для Angie на том же хосте, `::1/128` для IPv6-loopback, подсеть
+контейнера для cloudflared в Docker. Портал берёт `CF-Connecting-IP`
+(Cloudflare Tunnel), иначе `X-Real-IP`, иначе первый валидный адрес
+`X-Forwarded-For`. Без переменной или с чужим адресом источником остаётся адрес
+соединения: audit, лимиты входа и Mini App, IP сессии и access-лог получают
+peer, поэтому прямой доступ к порталу нельзя выдать за другой адрес заголовком.
+
 Проверка и включение:
 
 ```bash
@@ -613,7 +654,7 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | --- | --- | --- |
 | Версия | `curl -sS http://127.0.0.1:8080/healthz` | 200, версия и коммит в теле |
 | Готовность | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz` | 200 |
-| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 20 |
+| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 28 |
 | Внешний вход | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/healthz` | 200 |
 | Mini App | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/tma` | 200 `text/html` |
 | Экран по прямому адресу | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Accept: text/html' https://vpn.example.com/login` | 200 `text/html` |

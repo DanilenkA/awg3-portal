@@ -4,7 +4,8 @@
 конфигурации, подтверждение подключений через Telegram, файервол на nftables,
 статистика трафика, аудит и управление учётными записями в IdP.
 
-Релиз v1.1.0. Контракт API 0.25.0, схема БД 20.
+Релиз v1.2.0. Контракт API 0.33.0, схема БД 28. Одиночная установка — профиль
+по умолчанию; HA-контур на двух нодах ставится из отдельного бандла.
 
 ## Возможности
 
@@ -70,6 +71,20 @@ preshared key от портала, адрес из подсети интерфе
 фильтры и страницы. Экран «Состояние»: версия, схема, готовность, файервол,
 бот, число интерфейсов и пиров.
 
+**Кластер из двух нод.** Web/API работает active/active через общий
+PostgreSQL: сессии, лимиты и ключи идемпотентности живут в базе, SSE
+передаётся между нодами через `LISTEN/NOTIFY`. Data plane — active/backup:
+интерфейс поднимает только владелец lease с `epoch`, второй узел ждёт без
+демонов. `portal-agent` держит демоны, NAT-шим и policy routing; keepalived
+двигает data VIP по lease-маркерам, по одному VIP на интерфейс. `approver` и
+фоновые задачи — singleton'ы через `role_leases`. Экран «Кластер» показывает
+узлы, владельцев, epoch, VIP, операции и реальный runtime, который публикует
+владелец, поэтому standby не выдумывает статус. Обновление, откат и
+перезагрузка идут только через standby; операцию можно отменить, а исполнитель
+держит fence, чтобы потеря lease не оставила полузаписанное состояние.
+Топология и границы — [docs/HA-TOPOLOGY.md](docs/HA-TOPOLOGY.md), установка —
+[docs/HA-INSTALL.md](docs/HA-INSTALL.md).
+
 **Импорт из v2.** Чтение базы awg-portal 2.x в режиме только чтение,
 предпросмотр и запуск; база загружается из меню «Импорт БД» или читается по
 пути на сервере. Пользователи не импортируются: интерфейсы и пиры получают
@@ -84,7 +99,8 @@ preshared key от портала, адрес из подсети интерфе
 Статусы, которые стоит знать до установки: на живом AD DS проверен сброс
 пароля, создание учётки и запись роли не прогонялись; отправка почты не
 реализована; реальная доставка ссылки сброса требует бота с рабочим токеном.
-Подробности — в разделе «Ограничения».
+HA-приёмка шла на двух нодах: 29 pass, 0 fail, 18 skip; 99% не заявляется.
+Подробности — в разделе «Ограничения» и [docs/HA-ACCEPTANCE.md](docs/HA-ACCEPTANCE.md).
 
 ## Клиентские приложения
 
@@ -111,13 +127,17 @@ preshared key от портала, адрес из подсети интерфе
 | ОС | Linux x86_64, systemd; проверено на Ubuntu 24.04 |
 | Ядро и файервол | 6.x, nftables; режима `iptables` нет |
 | TUN | `/dev/net/tun` доступен процессу портала |
-| PostgreSQL | 18; базу, роль и права создаёт администратор |
+| PostgreSQL | 18; базу, роль и права создаёт администратор. Для production HA нужен HA PostgreSQL (Patroni + etcd + HAProxy writer или managed): один PostgreSQL — тестовый контур, он единая точка отказа. PgBouncer не поддерживается |
 | IdP | LDAP, AD DS или Keycloak OIDC: портал не хранит пароли |
 | Внешний адрес | публичный HTTPS с валидным сертификатом: без него не работает Mini App |
 | Пользователь | `portalawg3` без login-shell: юниты из бандла рассчитаны на него |
+| HA: ноды | две VM или железных узла, одинаковые версия и схема, `/dev/net/tun` |
+| HA: сеть | control-сеть для VRRP по unicast; UDP-порты интерфейсов доступны только через data VIP |
+| HA: NLB/DNS | web-вход — NLB или прокси с двумя upstream; путь до data VIP (port mapping, port forward) — зона администратора |
+| HA: fence | power fence (IPMI/Proxmox) закрывает split-brain; `softdog` — локальный watchdog, не замена |
 
-Портал не поставляет прокси, IdP, PostgreSQL, Docker-образ и AIO-развёртывание.
-Это зона администратора.
+Портал не поставляет прокси, IdP, PostgreSQL, Patroni/HAProxy, NLB и
+Docker-образ. Это зона администратора.
 
 ## Установка
 
@@ -125,7 +145,7 @@ preshared key от портала, адрес из подсети интерфе
 
 ```bash
 tar -xzf portalawg3-bundle.tar.gz
-cd portalawg3-v1.1.0
+cd portalawg3-v1.2.0
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -142,7 +162,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
 `/healthz` отвечает 200, пока жив процесс. `/readyz` отвечает 200, когда
-PostgreSQL доступен и схема не ниже 20.
+PostgreSQL доступен, схема попадает в диапазон бинаря (`RELEASE.json`), а в
+HA-режиме нода ещё и не в drain.
 
 ## Архитектура
 
@@ -173,6 +194,39 @@ TLS-терминатор администратора (прокси или NLB)
 `/run/portalawg3/wg`; файервол портал применяет через nftables.
 
 Токен бота, мастер-ключ и DSN портал читает из файлов с режимом `0600`.
+
+## Две поставки
+
+Один коммит собирает два архива. Общие `portal`, `approver` и `amneziawg-go` в
+них байт-в-байт одинаковы; различается только состав вокруг них.
+
+| Поставка | Команда | Состав | Когда нужна |
+| --- | --- | --- | --- |
+| single | `make release` | портал, бот, SPA, docs, обычные юниты | одна нода |
+| HA | `make release-ha` | то же плюс `portal-agent`, его unit, keepalived/Angie-шаблоны, inventory и `docs/HA-*.md` | две ноды, VIP, active/active web |
+
+Single-бандл не содержит `portal-agent`, keepalived и HA-inventory. HA-бандл не
+содержит секретов: только `*.example`-шаблоны. Установка single —
+[docs/INSTALL.md](docs/INSTALL.md), HA — [docs/HA-INSTALL.md](docs/HA-INSTALL.md),
+топология и границы — [docs/HA-TOPOLOGY.md](docs/HA-TOPOLOGY.md).
+
+В HA-контуре появляется третий слой между порталом и ядром:
+
+```text
+     portal (обе ноды, сессии в PostgreSQL)
+        │ Unix-сокет 0600, SO_PEERCRED
+        ▼
+   portal-agent (root, ограниченные capabilities)
+        │
+        ├── amneziawg-go по демону на интерфейс
+        ├── nftables: inet awgportal, awgportal_shim (DNAT/SNAT)
+        ├── ip rule + таблицы маршрутов peer-сетей
+        └── маркеры lease-/dataplane-<vip>.ok → keepalived → data VIP
+```
+
+Портал решает, кто владеет интерфейсом (lease и `epoch` в PostgreSQL), агент
+исполняет `prepare`/`activate`/`deactivate` с этим epoch и отказывается
+работать с чужим.
 
 ## Роли и IdP
 
@@ -208,6 +262,12 @@ TLS-терминатор администратора (прокси или NLB)
 | Задача | Документ |
 | --- | --- |
 | Обновление, откат, бэкап, миграции | [docs/UPGRADE.md](docs/UPGRADE.md) |
+| HA: установка двух нод | [docs/HA-INSTALL.md](docs/HA-INSTALL.md) |
+| HA: топология, VIP, PostgreSQL, границы | [docs/HA-TOPOLOGY.md](docs/HA-TOPOLOGY.md) |
+| HA: обновление через standby, откат, cancel | [docs/HA-UPGRADE.md](docs/HA-UPGRADE.md) |
+| HA: `portal-agent`, сокет, команды | [docs/HA-AGENT.md](docs/HA-AGENT.md) |
+| HA: эксплуатация, drain, failover, fence | [docs/HA-RUNBOOK.md](docs/HA-RUNBOOK.md) |
+| HA: чек-лист приёмки | [docs/HA-ACCEPTANCE.md](docs/HA-ACCEPTANCE.md) |
 | Ежедневная работа в панели | [docs/ADMIN.md](docs/ADMIN.md) |
 | Telegram: токен, бот, Mini App | [docs/TELEGRAM.md](docs/TELEGRAM.md) |
 | Симптом, причина, действие | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
@@ -216,9 +276,11 @@ TLS-терминатор администратора (прокси или NLB)
 | Модель угроз и hardening | [docs/SECURITY.md](docs/SECURITY.md) |
 | API и контракт | [docs/API.md](docs/API.md) |
 
-Логи: `journalctl -u portalawg3` и `journalctl -u portalawg3-approver`. Каждый
-ответ API несёт `X-Request-ID`, то же значение пишется в лог вместе с методом,
-путём, статусом и длительностью.
+Логи: `journalctl -u portalawg3` и `journalctl -u portalawg3-approver`; в HA
+дополнительно `journalctl -u portalawg3-agent` и `journalctl -u keepalived`.
+Каждый ответ API несёт `X-Request-ID`, то же значение пишется в лог вместе с
+методом, путём, статусом и длительностью. В HA ответы несут ещё
+`X-Portal-Node`.
 
 ## Исходный код
 
@@ -228,8 +290,22 @@ TLS-терминатор администратора (прокси или NLB)
 
 ## Ограничения
 
-- AIO и compose-развёртывание в v1.1.0 не входят. Поставка — бандл с бинарями
+- AIO и compose-развёртывание в v1.2.0 не входят. Поставка — бандл с бинарями
   и юнитами.
+- HA-контур рассчитан на две ноды. Третий узел, кворум и 99,9% не поставляются.
+  Power fence (IPMI/Proxmox) — зона администратора; `softdog` его не заменяет.
+- В HA-бандле нет подписи: `make sign` требует приватный ключ релиза, поэтому
+  подписанный update в поставляемом виде не проверен. Источник обновлений
+  администратор наполняет сам.
+- Approver без валидного Telegram-токена не выходит на `getMe`: подтверждения
+  в HA проверены при `PORTAL_APPROVAL_MODE=off`.
+- 99% доступности не заявляется: внешняя БД без Patroni остаётся единой точкой
+  отказа, split-brain дублирует web VIP, внешний путь до data VIP проверяется
+  у заказчика.
+- PgBouncer не поддерживается: transaction pooling ломает `LISTEN` и session
+  advisory locks. Нужен прямой DSN до PostgreSQL или HAProxy.
+- NLB, router port forward и Proxmox nftables для data VIP портал не настраивает
+  и не проверяет: это внешний путь администратора.
 - SMTP зарезервирован: переменные `PORTAL_SMTP_*` разбираются и проверяются,
   канал доставки отвечает «недоступен». Сброс пароля идёт через Telegram.
 - На живом AD DS проверен сброс пароля. Создание учётки, смена роли и удаление
@@ -247,18 +323,18 @@ TLS-терминатор администратора (прокси или NLB)
 
 ## Планы
 
-Направления после v1.1.0. Работы не начаты, сроки не зафиксированы; в текущий
+Направления после v1.2.0. Работы не начаты, сроки не зафиксированы; в текущий
 релиз и бандл они не входят:
 
 - AIO Docker Compose для чистого VPS: портал, approver, PostgreSQL, IdP и TLS
   в одном стеке.
-- Отказоустойчивый стек из двух и более нод: кластеризация PostgreSQL, общее
-  хранилище NFS и VIP через keepalived.
+- Третий узел и 99,9%: кворум, power fence и активные проверки. Две ноды с
+  data VIP уже в поставке; внешний HA PostgreSQL, NLB и power fence — зона
+  администратора.
 - Многосерверность в одном стеке: портал управляет несколькими серверами в
   разных контурах или VPS.
 - Вход по обоим форматам логина, kernel names с `_` и заглавными буквами,
-  WAN-ingress и NAT в файерволе, маршруты и fwmark, синхронизация ролей с
-  IdP, API-токены.
+  WAN-ingress и NAT в файерволе, синхронизация ролей с IdP, API-токены.
 
 Подробности — [docs/ROADMAP.md](docs/ROADMAP.md).
 

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: portalAWG3 API
-  version: 0.25.0
+  version: 0.33.0
   description: |
     HTTP contract of the portalAWG3 control plane.
 
@@ -31,6 +31,8 @@ security:
 tags:
   - name: system
     description: Liveness and readiness probes.
+  - name: cluster
+    description: Read-only node registry and HA state.
   - name: auth
     description: Sign-in providers, sessions and CSRF.
   - name: interfaces
@@ -135,7 +137,8 @@ paths:
         or carry zero values.
 
         Errors: interface.name_conflict, interface.kernel_name_conflict,
-        interface.listen_port_conflict, validation.failed.
+        interface.listen_port_conflict, interface.vip_address_conflict,
+        validation.failed.
       tags:
         - interfaces
       requestBody:
@@ -252,7 +255,8 @@ paths:
       summary: Apply an interface
       description: |
         Restarts the interface process and applies the stored configuration.
-        Errors: interface.apply_failed, interface.kernel_name_conflict.
+        Errors: interface.apply_failed, interface.kernel_name_conflict,
+        interface.not_owner (the HA lease belongs to another node).
       tags:
         - interfaces
       responses:
@@ -268,6 +272,134 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+  /interfaces/{id}/ownership:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getInterfaceOwnership
+      summary: Ownership of one interface
+      description: |
+        Admin only. Reports the HA lease of the interface: the owner and the
+        backup node, the fencing epoch, the lease state and its expiry, the
+        operator intent and the last observed state of every node that wrote
+        one. The single-node mode returns the mode "single" with the owner
+        fields null, so the screen has one shape.
+
+        An interface without a lease is unbound: the HA data plane never
+        claimed it and no node runs its daemons. The state is "single" in the
+        single-node mode and "unbound" in HA.
+      tags:
+        - interfaces
+      responses:
+        "200":
+          description: The ownership of the interface.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceOwnership"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /interfaces/{id}/failover:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postInterfaceFailover
+      summary: Move an interface to another node
+      description: |
+        Admin only. Creates a failover operation for one interface. The current
+        owner removes its keepalived health marker, waits for the VIP to leave,
+        stops its data plane and releases the lease; the target claims the
+        lease, waits for the VIP, starts its data plane and reports the peer
+        handshakes. The answer is the operation itself; poll
+        GET /cluster/operations/{id} for its progress and the
+        "N of M peers reconnected" counter. The operation is complete only
+        after the handshakes, never on a timer.
+
+        Preconditions: the interface is active, the target is a configured
+        online peer, no other operation runs for the interface, the target does
+        not already serve the same VIP, and the local agent answers when the
+        request lands on the owner or the target.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FailoverRequest"
+      responses:
+        "202":
+          description: The failover operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /interfaces/{id}/failback:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postInterfaceFailback
+      summary: Move an interface back to its previous owner
+      description: |
+        Admin only. The same operation as the failover, with the target resolved
+        when toNodeId is omitted. With two nodes it is the only node that is not
+        the current owner; a larger cluster must name the target.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FailbackRequest"
+      responses:
+        "202":
+          description: The failback operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /interfaces/{id}/status:
     parameters:
       - name: id
@@ -3297,7 +3429,7 @@ paths:
         database names an owner, the preview reports it with
         import_v2.owners_not_transferred and per-row messages, not as an error.
 
-        Every key pair and every preshared key is re-issued, so
+        Every key pair and every preshared key is re-issued (D12), so
         configuration files exported from v2 stop working after the run. The
         preview reports this with keysReissued and notice.
       tags:
@@ -3382,6 +3514,484 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /cluster:
+    get:
+      operationId: getCluster
+      summary: Read-only cluster state
+      description: |
+        Admin only. Reports the HA mode, the registered nodes, the singleton
+        role projection, the configured VIPs and the build of the answering
+        node. In the single-node mode (PORTAL_HA_ENABLED=false) the mode is
+        single and the node and role arrays are empty; no HA environment
+        variable is required.
+
+        The header X-Portal-Node names the node that answered the request.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The cluster state.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+            X-Portal-Node:
+              $ref: "#/components/headers/PortalNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}:
+    get:
+      operationId: getClusterNode
+      summary: One registered node
+      description: |
+        Admin only. Returns the capabilities, the interfaces and the health of
+        one node. H0 has no owner-scoped interface state yet, so the interface
+        list is empty. The single-node mode has no registry and answers 404.
+      tags:
+        - cluster
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The stable node identifier from PORTAL_NODE_ID.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The node.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+            X-Portal-Node:
+              $ref: "#/components/headers/PortalNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterNodeDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/roles/{role}/transfer:
+    parameters:
+      - name: role
+        in: path
+        required: true
+        description: The singleton role. approver runs the Telegram bot, background runs retention.
+        schema:
+          type: string
+          enum:
+            - approver
+            - background
+    post:
+      operationId: postClusterRoleTransfer
+      summary: Move a singleton role to another node
+      description: |
+        Admin only. Creates a transfer operation. The current holder closes its
+        advisory lock session, the target takes the lock and both write the
+        role projection and the audit trail. The answer is the operation; poll
+        GET /cluster/operations/{id} for its state.
+
+        Preconditions: the target is a registered online node on the same
+        version and schema, the role has a live holder, the target is not the
+        holder and no other role transfer runs. The handoff is asynchronous;
+        a target that never takes the lock fails the operation after the
+        transfer deadline.
+
+        confirm repeats the role name or the target node id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterRoleTransferRequest"
+      responses:
+        "202":
+          description: The transfer operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}/update:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The stable node identifier from PORTAL_NODE_ID.
+        schema:
+          type: string
+    post:
+      operationId: postClusterNodeUpdate
+      summary: Update one standby node
+      description: |
+        Admin only. Starts an asynchronous update of one node. The node drains
+        first: readiness turns 503 for PORTAL_HA_DRAIN_DELAY, then the portal
+        stops, the signed bundle is verified and installed, the one-shot
+        migration runs once, the new binary starts and is checked. The answer
+        is the operation; poll GET /cluster/operations/{id}.
+
+        Preconditions: the id names this node or a configured peer; the node is
+        registered and online; it owns no data-plane interface; it does not
+        hold the approver role; it is not the only online node; no other
+        update, reboot or rollback runs. A data-plane owner must be moved with
+        the failover endpoint before it can be updated.
+
+        confirm repeats the node id. version is the release tag, for example
+        v1.2.0.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterNodeUpdateRequest"
+      responses:
+        "202":
+          description: The update operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}/reboot:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The stable node identifier from PORTAL_NODE_ID.
+        schema:
+          type: string
+    post:
+      operationId: postClusterNodeReboot
+      summary: Reboot one standby node
+      description: |
+        Admin only. Reboots one node after the same drain the update uses. A
+        data-plane owner is refused: move the interface first. The agent
+        refuses a reboot while its data plane is active. The answer is the
+        operation; the node proves the boot with its uptime report and is
+        marked complete once the new portal answers.
+
+        confirm repeats the node id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterNodeRebootRequest"
+      responses:
+        "202":
+          description: The reboot operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}/rollback:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The stable node identifier from PORTAL_NODE_ID.
+        schema:
+          type: string
+    post:
+      operationId: postClusterNodeRollback
+      summary: Roll one node back to an installed release
+      description: |
+        Admin only. Switches the node back to a release that is still installed
+        under the release directory and restarts the portal. The rollout is
+        refused when the database schema is above the maximum the old binary
+        supports: the schema is never rolled back by the API.
+
+        Preconditions match the update: the node is not a data-plane owner, not
+        the approver holder, not the only online node, and no update, reboot or
+        rollback runs. confirm repeats the node id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterNodeRollbackRequest"
+      responses:
+        "202":
+          description: The rollback operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}/drain:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The stable node identifier from PORTAL_NODE_ID.
+        schema:
+          type: string
+    post:
+      operationId: postClusterNodeDrain
+      summary: Take one node out of the rotation
+      description: |
+        Admin only. Readiness of the node answers 503 from the moment the node
+        accepts the command; the SSE streams of the node close when it later
+        stops. The data plane and the VIPs are untouched: a data-plane owner
+        keeps its tunnels. Repeated calls are accepted while the node is
+        already draining and answer the active or last drain operation.
+
+        confirm repeats the node id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterNodeDrainRequest"
+      responses:
+        "202":
+          description: The drain operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/nodes/{id}/undrain:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The stable node identifier from PORTAL_NODE_ID.
+        schema:
+          type: string
+    post:
+      operationId: postClusterNodeUndrain
+      summary: Return one node to the rotation
+      description: |
+        Admin only. Readiness of the node answers 200 again. Refused while an
+        update, reboot or rollback of the node is active: a node must not take
+        traffic in the middle of its own update. Repeated calls are accepted
+        and answer the last undrain operation.
+
+        confirm repeats the node id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterNodeDrainRequest"
+      responses:
+        "202":
+          description: The undrain operation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/update/check:
+    post:
+      operationId: postClusterUpdateCheck
+      summary: Check the update source for the available release
+      description: |
+        Admin only. Fetches the signed checksum list from PORTAL_UPDATE_URL and
+        reports the available version. The check never installs anything:
+        auto-install is off and an update is always an explicit request.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The update status after the check.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterUpdateStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/operations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getClusterOperation
+      summary: One failover or failback operation
+      description: |
+        Admin only. Returns the operation state, its progress and the peer
+        counter. The state waiting-handshake means the new owner runs the daemons
+        but not every enabled peer has reconnected yet; the operation is not
+        complete. A cancelled operation is terminal: the node read the request
+        and stopped before the restart, or the stale sweep closed it while the
+        node was gone. The cancelRequestedAt field marks a request the target
+        node has not processed yet.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /cluster/operations/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postClusterOperationCancel
+      summary: Cancel one node update, reboot or rollback
+      description: |
+        Admin only. Requests the cancellation of an update, reboot or
+        rollback. The row keeps its phase until the target node reads the flag
+        and closes it as cancelled; the response is the operation with
+        cancelRequestedAt set. A repeated request is idempotent.
+
+        The policy depends on the phase. Pending and draining stop before the
+        node is touched and the node is returned to the rotation. Installing,
+        rolling-back and verifying are best effort: the release may already be
+        on disk, so the operation closes as cancelled with a warning and the
+        administrator runs POST /cluster/nodes/{id}/rollback manually; the
+        portal never rolls back automatically. A rebooting operation is past
+        cancellation and answers cluster.operation_too_late. A terminal
+        operation answers cluster.operation_terminal. A drain or an undrain is
+        undone by the opposite operation, not by a cancel; it answers
+        cluster.operation_not_cancellable together with data-plane moves and
+        role transfers.
+
+        confirm repeats the operation id.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterOperationCancelRequest"
+      responses:
+        "202":
+          description: The cancellation was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 components:
   securitySchemes:
     sessionCookie:
@@ -3395,6 +4005,10 @@ components:
   headers:
     RequestID:
       description: Correlation identifier, echoed from the request or generated by the server.
+      schema:
+        type: string
+    PortalNode:
+      description: Identifier of the node that answered the request.
       schema:
         type: string
   parameters:
@@ -3905,6 +4519,14 @@ components:
         endpointHost:
           type: string
           description: Host that peers use to reach this interface.
+        vipAddress:
+          type: string
+          nullable: true
+          description: |
+            Data-plane VIP of this interface. Null means the interface uses the
+            common PORTAL_HA_VIP_DATA of the node. One IPv4 unicast literal, no
+            prefix and no port. Unique among the interfaces of the cluster and
+            outside every tunnel subnet.
         dns:
           type: array
           maxItems: 8
@@ -3930,6 +4552,8 @@ components:
           minimum: 0
         access:
           $ref: "#/components/schemas/InterfaceAccess"
+        cluster:
+          $ref: "#/components/schemas/InterfaceClusterState"
         lastError:
           type: string
         appliedAt:
@@ -3941,6 +4565,57 @@ components:
         updatedAt:
           type: string
           format: date-time
+    InterfaceClusterState:
+      type: object
+      additionalProperties: false
+      description: |
+        The HA placement of the interface and the runtime the owner published.
+        Every node serves the same values: a standby reads the owner's
+        observation instead of its own stored row. Absent in the single-node
+        mode. `stale` is true when no fresh observation of the current lease
+        epoch exists; the runtime fields are zero then.
+      required:
+        - leaseState
+        - epoch
+        - stale
+      properties:
+        ownerNodeId:
+          type: string
+          nullable: true
+        backupNodeId:
+          type: string
+          nullable: true
+        leaseState:
+          type: string
+          example: active
+        epoch:
+          type: integer
+        desiredState:
+          type: string
+        vipAddress:
+          type: string
+          example: 10.63.20.63
+        observedState:
+          type: string
+        running:
+          type: boolean
+        pid:
+          type: integer
+        listenPort:
+          type: integer
+        peerCount:
+          type: integer
+          minimum: 0
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        stale:
+          type: boolean
+        staleReason:
+          type: string
+        lastError:
+          type: string
     InterfaceAccess:
       type: object
       additionalProperties: false
@@ -4082,6 +4757,13 @@ components:
           default: 1280
         endpointHost:
           type: string
+        vipAddress:
+          type: string
+          nullable: true
+          description: |
+            Data-plane VIP of this interface. Omitted or empty keeps the common
+            PORTAL_HA_VIP_DATA. One IPv4 unicast literal, no prefix and no
+            port, unique among the interfaces and outside every tunnel subnet.
         dns:
           type: array
           maxItems: 8
@@ -4117,6 +4799,13 @@ components:
           maximum: 1500
         endpointHost:
           type: string
+        vipAddress:
+          type: string
+          nullable: true
+          description: |
+            Replaces the per-interface data VIP. An empty string returns the
+            interface to the common PORTAL_HA_VIP_DATA; an omitted field keeps
+            the stored address. Same format and uniqueness rules as create.
         dns:
           type: array
           maxItems: 8
@@ -4154,11 +4843,44 @@ components:
           description: Process id of the userspace daemon while it runs.
         socketPath:
           type: string
+        running:
+          type: boolean
+          description: |
+            Whether the daemon runs right now. A standby reports the owner's
+            published observation; a stale observation reports false instead of
+            a guess.
         lastError:
           type: string
         appliedAt:
           type: string
           format: date-time
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the runtime was read: locally on the owner, from the owner's
+            published row on every other node.
+        stale:
+          type: boolean
+          description: |
+            No fresh observation of the current lease epoch exists. The screen
+            shows the last known state with a stale marker instead of claiming
+            a running daemon.
+        staleReason:
+          type: string
+        ownerNodeId:
+          type: string
+          nullable: true
+        leaseState:
+          type: string
+        epoch:
+          type: integer
+        vipAddress:
+          type: string
+          description: |
+            Effective data-plane address of the interface: the per-interface
+            VIP, or the common PORTAL_HA_VIP_DATA of the node.
     PeerConfigLink:
       type: object
       additionalProperties: false
@@ -6950,7 +7672,7 @@ components:
           type: boolean
         keysReissued:
           type: boolean
-          description: Every key pair and preshared key is generated anew.
+          description: Every key pair and preshared key is generated anew (D12).
         notice:
           type: string
     V2AppliedInterface:
@@ -7026,3 +7748,809 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2AppliedInterface"
+    ClusterMode:
+      type: string
+      enum:
+        - single
+        - ha
+    ClusterNodeStatus:
+      type: string
+      enum:
+        - online
+        - stale
+        - offline
+        - draining
+        - maintenance
+    ClusterCapabilities:
+      type: object
+      additionalProperties: true
+    ClusterNode:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - hostname
+        - version
+        - commit
+        - schemaVersion
+        - startedAt
+        - lastSeenAt
+        - capabilities
+        - status
+      properties:
+        id:
+          type: string
+        hostname:
+          type: string
+        version:
+          type: string
+        commit:
+          type: string
+        schemaVersion:
+          type: integer
+        startedAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        capabilities:
+          $ref: "#/components/schemas/ClusterCapabilities"
+        status:
+          $ref: "#/components/schemas/ClusterNodeStatus"
+        stale:
+          type: boolean
+          description: |
+            The last heartbeat is older than the stale threshold. True even
+            when the stored status has not been swept yet, so a screen that
+            reads only this field never presents a silent node as online.
+        roles:
+          type: array
+          description: The singleton roles this node holds.
+          items:
+            type: string
+    ClusterRole:
+      type: object
+      additionalProperties: false
+      required:
+        - role
+        - nodeId
+        - epoch
+        - lastAcquiredAt
+        - leaseExpiresAt
+      properties:
+        role:
+          type: string
+        nodeId:
+          type: string
+        epoch:
+          type: integer
+        lastAcquiredAt:
+          type: string
+          format: date-time
+        leaseExpiresAt:
+          type: string
+          format: date-time
+    ClusterVips:
+      type: object
+      additionalProperties: false
+      required:
+        - web
+        - data
+      properties:
+        web:
+          type: string
+        data:
+          type: string
+    ClusterVersions:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - commit
+        - contract
+        - schemaVersion
+        - schemaMax
+      properties:
+        version:
+          type: string
+        commit:
+          type: string
+        contract:
+          type: string
+        schemaVersion:
+          type: integer
+        schemaMax:
+          type: integer
+    ClusterStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - mode
+        - nodes
+        - roles
+        - vips
+        - versions
+        - ownership
+        - alerts
+      properties:
+        mode:
+          $ref: "#/components/schemas/ClusterMode"
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterNode"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterRole"
+        vips:
+          $ref: "#/components/schemas/ClusterVips"
+        versions:
+          $ref: "#/components/schemas/ClusterVersions"
+        ownership:
+          $ref: "#/components/schemas/ClusterOwnership"
+        alerts:
+          type: array
+          description: |
+            Red status strings: two owners of one interface, two MASTER
+            instances of one keepalived group, or an unreadable cluster state.
+            Empty means no known conflict.
+          items:
+            type: string
+        update:
+          $ref: "#/components/schemas/ClusterUpdateStatus"
+        network:
+          $ref: "#/components/schemas/ClusterNetwork"
+    ClusterInterface:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - status
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kernelName:
+          type: string
+        status:
+          type: string
+        running:
+          type: boolean
+        pid:
+          type: integer
+        listenPort:
+          type: integer
+        peerCount:
+          type: integer
+          minimum: 0
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastError:
+          type: string
+        vipAddress:
+          type: string
+        leaseEpoch:
+          type: integer
+        stale:
+          type: boolean
+        staleReason:
+          type: string
+    ClusterHealth:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - lastSeenAt
+      properties:
+        status:
+          $ref: "#/components/schemas/ClusterNodeStatus"
+        lastSeenAt:
+          type: string
+          format: date-time
+    ClusterNodeDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - node
+        - interfaces
+        - health
+      properties:
+        node:
+          $ref: "#/components/schemas/ClusterNode"
+        interfaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterInterface"
+        health:
+          $ref: "#/components/schemas/ClusterHealth"
+    ClusterOwnership:
+      type: object
+      additionalProperties: false
+      required:
+        - total
+        - active
+        - waitingVip
+        - claimed
+        - standby
+        - unsafe
+        - degraded
+        - stopped
+        - leases
+      properties:
+        total:
+          type: integer
+        active:
+          type: integer
+        waitingVip:
+          type: integer
+        claimed:
+          type: integer
+        standby:
+          type: integer
+        unsafe:
+          type: integer
+        degraded:
+          type: integer
+        stopped:
+          type: integer
+        leases:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterLease"
+    ClusterLease:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceId
+        - name
+        - kernelName
+        - epoch
+        - state
+      properties:
+        interfaceId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kernelName:
+          type: string
+        ownerNodeId:
+          type: string
+          nullable: true
+        backupNodeId:
+          type: string
+          nullable: true
+        epoch:
+          type: integer
+        state:
+          type: string
+        leaseUntil:
+          type: string
+          format: date-time
+          nullable: true
+        vipAddress:
+          type: string
+          nullable: true
+          description: |
+            The virtual address this interface serves. Null means the common
+            data-plane VIP of the node; the screen shows it as unknown rather
+            than guessing.
+        observedState:
+          type: string
+          description: The data plane state the owner last published.
+        running:
+          type: boolean
+        pid:
+          type: integer
+        listenPort:
+          type: integer
+        peerCount:
+          type: integer
+          minimum: 0
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        stale:
+          type: boolean
+          description: |
+            The owner has published no fresh observation of the current lease
+            epoch. The runtime fields are zero then and the screen shows a
+            stale marker with the reason.
+        staleReason:
+          type: string
+    FailoverRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - toNodeId
+        - confirm
+      properties:
+        toNodeId:
+          type: string
+          description: The stable identifier of the target node.
+        confirm:
+          type: string
+          description: |
+            The interface name or id repeated by the administrator. It makes an
+            accidental move of the wrong interface a validation error.
+    FailbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirm
+      properties:
+        toNodeId:
+          type: string
+          nullable: true
+          description: |
+            The target node. Omitted, the only node that is not the current
+            owner is used; with two nodes that is the other node.
+        confirm:
+          type: string
+          description: The interface name or id repeated by the administrator.
+    ClusterRoleTransferRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - toNodeId
+        - confirm
+      properties:
+        toNodeId:
+          type: string
+          description: The stable identifier of the target node.
+        confirm:
+          type: string
+          description: |
+            The role name or the target node id repeated by the administrator.
+            It makes an accidental transfer of the other role a validation
+            error.
+    ClusterOperationKind:
+      type: string
+      enum:
+        - failover
+        - failback
+        - transfer
+        - update
+        - reboot
+        - rollback
+        - drain
+        - undrain
+    ClusterOperationState:
+      type: string
+      description: |
+        pending: accepted, the old owner has not started.
+        draining: the health marker is gone and the owner waits for the VIP;
+        for a node update or reboot the node answers 503 on readiness.
+        released: the old data plane is stopped and the lease is free.
+        waiting-handshake: the new owner runs the daemons; the peers have not
+        reconnected yet. installing: the agent verifies and installs the
+        bundle and the node restarts. rebooting: the node reboots.
+        rolling-back: the node switches back to an installed release.
+        verifying: the new process answers and the agent reports the running
+        release. completed: every enabled peer reconnected, or the node
+        update, reboot, rollback or drain is done. failed: the operation was
+        stopped; the error explains why. cancelled: the operator cancelled the
+        operation, or the stale sweep closed it after the executor went away.
+        A cancellation is separate from a failure: it is not an error of the
+        node.
+
+        A role transfer uses pending while the holder releases the lock and
+        completed once the target holds it.
+      enum:
+        - pending
+        - draining
+        - released
+        - waiting-handshake
+        - installing
+        - rebooting
+        - rolling-back
+        - verifying
+        - completed
+        - failed
+        - cancelled
+    ClusterOperation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - nodeId
+        - state
+        - progress
+        - peersTotal
+        - peersReconnected
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ClusterOperationKind"
+        nodeId:
+          type: string
+          description: The target node that receives the interface or the role.
+        role:
+          type: string
+          nullable: true
+          description: The singleton role of a transfer; absent for a data-plane move.
+        interfaceId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The interface of a data-plane move; absent for a role transfer.
+        state:
+          $ref: "#/components/schemas/ClusterOperationState"
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        error:
+          type: string
+        peersTotal:
+          type: integer
+          description: Enabled peers of the interface.
+        peersReconnected:
+          type: integer
+          description: Peers whose last handshake is newer than the activation.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        version:
+          type: string
+          nullable: true
+          description: The release an update or rollback targets.
+        fromVersion:
+          type: string
+          nullable: true
+          description: The release the node ran before the operation.
+        message:
+          type: string
+          description: Human-readable progress note of the latest step.
+        executorId:
+          type: string
+          nullable: true
+          description: The node that drives the operation; null before the claim.
+        leaseExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            The executor fence. The driving node renews the lease every ten
+            seconds; a lease that expires on a silent node lets the stale sweep
+            close the operation.
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: The claim time; the drain and reboot deadlines derive from it.
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the operation reached completed, failed or cancelled.
+        cancelRequestedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            The moment an administrator requested the cancellation. The state
+            stays in its phase until the target node or the stale sweep closes
+            the operation as cancelled.
+        cancelRequestedBy:
+          type: string
+          nullable: true
+          description: The login that requested the cancellation.
+        cancelReason:
+          type: string
+          nullable: true
+          description: The free-text reason the administrator gave.
+    ClusterOperationCancelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirm
+      properties:
+        confirm:
+          type: string
+          description: The operation id repeated by the administrator.
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional free-text reason recorded in the audit and the row.
+    ClusterNodeUpdateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - confirm
+      properties:
+        version:
+          type: string
+          pattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+          description: The release tag of the bundle, for example v1.2.0.
+        confirm:
+          type: string
+          description: The node id repeated by the administrator.
+    ClusterNodeRebootRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirm
+      properties:
+        confirm:
+          type: string
+          description: The node id repeated by the administrator.
+    ClusterNodeRollbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - confirm
+      properties:
+        version:
+          type: string
+          pattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+          description: The release tag that is still installed on the node.
+        confirm:
+          type: string
+          description: The node id repeated by the administrator.
+    ClusterNodeDrainRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirm
+      properties:
+        confirm:
+          type: string
+          description: The node id repeated by the administrator.
+    ClusterUpdateStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - configured
+        - source
+        - currentVersion
+        - autoInstall
+        - error
+      properties:
+        configured:
+          type: boolean
+          description: PORTAL_UPDATE_URL is set.
+        source:
+          type: string
+          description: The update source URL, as configured.
+        currentVersion:
+          type: string
+          description: The release of the node that answers the request.
+        availableVersion:
+          type: string
+          nullable: true
+          description: The release the source offers; null until a check succeeds.
+        checkedAt:
+          type: string
+          format: date-time
+          nullable: true
+        autoInstall:
+          type: boolean
+          description: Always false; an update is an explicit admin request.
+        error:
+          type: string
+          description: Why the last check failed; empty after a good check.
+    ClusterNetwork:
+      type: object
+      additionalProperties: false
+      required:
+        - source
+        - nat
+        - policy
+      properties:
+        source:
+          type: string
+          enum:
+            - agent
+            - unavailable
+            - unsupported
+          description: |
+            agent: the local portal-agent reported the host state.
+            unavailable: the agent is configured but did not answer; the values
+            are not zeros, they are unknown. unsupported: no agent in this
+            profile.
+        nodeId:
+          type: string
+          description: The node whose agent answered.
+        message:
+          type: string
+          description: Why the source is unavailable or unsupported.
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        nat:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterNATRule"
+        policy:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterPolicyRule"
+    ClusterNATRule:
+      type: object
+      additionalProperties: false
+      required:
+        - rule
+        - kind
+        - packets
+        - bytes
+      properties:
+        rule:
+          type: string
+          description: The rule comment installed by the agent.
+        kind:
+          type: string
+          enum:
+            - dnat
+            - snat
+            - mark
+        kernelName:
+          type: string
+          description: The interface of a mark rule.
+        vip:
+          type: string
+          description: The virtual address of a DNAT or SNAT rule.
+        packets:
+          type: integer
+          minimum: 0
+        bytes:
+          type: integer
+          minimum: 0
+    ClusterPolicyRule:
+      type: object
+      additionalProperties: false
+      required:
+        - kernelName
+        - fwmark
+        - table
+        - priority
+        - peerNetworks
+        - present
+        - routeCount
+      properties:
+        kernelName:
+          type: string
+        fwmark:
+          type: integer
+        table:
+          type: integer
+        priority:
+          type: integer
+        peerNetworks:
+          type: array
+          items:
+            type: string
+        present:
+          type: boolean
+        routeCount:
+          type: integer
+        error:
+          type: string
+    InterfaceOwnership:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceId
+        - mode
+        - epoch
+        - state
+        - desiredState
+        - nodes
+        - splitBrain
+        - warnings
+      properties:
+        interfaceId:
+          type: string
+          format: uuid
+        mode:
+          $ref: "#/components/schemas/ClusterMode"
+        ownerNodeId:
+          type: string
+          nullable: true
+        backupNodeId:
+          type: string
+          nullable: true
+        epoch:
+          type: integer
+        state:
+          type: string
+        leaseUntil:
+          type: string
+          format: date-time
+          nullable: true
+        desiredState:
+          type: string
+        observedState:
+          type: string
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastError:
+          type: string
+        splitBrain:
+          type: boolean
+          description: |
+            The observed data plane of this node and the lease disagree. The
+            node that does not own the lease stops its data plane; the screen
+            shows the cluster red.
+        vipAddress:
+          type: string
+          description: |
+            Effective data-plane address: the per-interface VIP, or the common
+            PORTAL_HA_VIP_DATA of the node.
+        stale:
+          type: boolean
+          description: |
+            The owner has published no fresh observation of the current lease
+            epoch.
+        staleReason:
+          type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/InterfaceOwnershipNode"
+    InterfaceOwnershipNode:
+      type: object
+      additionalProperties: false
+      required:
+        - nodeId
+        - state
+      properties:
+        nodeId:
+          type: string
+        state:
+          type: string
+        observedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastError:
+          type: string
+        appliedAt:
+          type: string
+          format: date-time
+          nullable: true
+        approvalAppliedAt:
+          type: string
+          format: date-time
+          nullable: true
+        peerStateAppliedAt:
+          type: string
+          format: date-time
+          nullable: true
+        running:
+          type: boolean
+        pid:
+          type: integer
+        listenPort:
+          type: integer
+        peerCount:
+          type: integer
+          minimum: 0
+        vipAddress:
+          type: string
+        leaseEpoch:
+          type: integer

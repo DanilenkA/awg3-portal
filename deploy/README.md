@@ -1,17 +1,29 @@
 # deploy
 
-Файлы запуска портала и бота. Установка описана в
-[docs/INSTALL.md](../docs/INSTALL.md).
+Файлы, которые входят в бандл и описывают запуск портала и бота. Установка
+описана в [docs/INSTALL.md](../docs/INSTALL.md); этот файл объясняет, что лежит
+в каталоге и какие требования предъявляет Telegram.
 
 ## Состав
 
 | Файл | Назначение |
 | --- | --- |
-| `env.example` | переменные окружения с комментариями и значениями по умолчанию |
-| `portalawg3.service` | юнит портала: пользователь `portalawg3`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, `StateDirectory`, `RuntimeDirectory` |
-| `portalawg3-approver.service` | юнит Telegram-бота |
+| `env.example` | все переменные окружения с комментариями и значениями по умолчанию |
+| `systemd/portalawg3.service` | юнит портала: пользователь `portalawg3`, `CAP_NET_ADMIN`, `CAP_NET_RAW`, `StateDirectory`, `RuntimeDirectory` |
+| `systemd/portalawg3-approver.service` | юнит Telegram-бота |
 | `telegram-bot.yaml` | профиль бота: имя, описания, команды ru/en, кнопка меню, права, аватар |
 | `bot/avatar.png` | аватар; путь в профиле считается относительно файла профиля |
+| `systemd/portalawg3-agent.service` | юнит `portal-agent`; только в HA-бандле |
+| `angie/` | пример конфигурации прокси; в бандл не входит и для установки не нужен |
+| `ha/` | примеры HA-контура; только в HA-бандле |
+
+`deploy/angie/` описывает пример контура с отдельным TLS-терминатором: NLB
+терминирует TLS и проксирует на портал. К поставке это отношения не имеет:
+портал раздаёт SPA сам при заданном `PORTAL_SPA_DIR`, и прокси нужен только для
+TLS. `deploy/ha/` — тот же уровень: образцы для администратора, а не файлы
+установки. В single-бандле нет ни `ha/`, ни юнита агента; они входят только в
+HA-бандл `portalawg3-<версия>-ha-bundle.tar.gz`, установка — в
+[docs/HA-INSTALL.md](../docs/HA-INSTALL.md).
 
 ## Профиль бота
 
@@ -32,6 +44,9 @@ sudo systemctl reload-or-restart portalawg3-approver
 `/usr/local/deploy/telegram-bot.yaml` находится без настройки;
 `PORTAL_TELEGRAM_PROFILE` задаёт путь явно.
 
+Повторный старт идемпотентен: если ничего не изменилось, в логе
+`bot profile already up to date`.
+
 ## Домен и сертификат
 
 1. Публичный HTTPS-адрес портала. `PORTAL_TELEGRAM_WEBAPP_URL` принимает только
@@ -39,11 +54,13 @@ sudo systemctl reload-or-restart portalawg3-approver
 2. Валидный сертификат публичного CA на этот адрес с полной цепочкой: Telegram
    не открывает Mini App с самоподписанным или просроченным сертификатом.
 3. Домен Mini App в BotFather: `/mybots` → бот → Bot Settings → Configure Mini
-   App → домен, совпадающий с хостом `PORTAL_TELEGRAM_WEBAPP_URL`.
+   App → домен, совпадающий с хостом `PORTAL_TELEGRAM_WEBAPP_URL`. Через API
+   этот шаг не выполняется.
 
 Без третьего шага профиль применяется частично: в логе
 `menu_button was not applied by Telegram`, кнопки `web_app` отвергаются, а
-сообщения приходят без кнопки кабинета.
+сообщения приходят без кнопки кабинета. Решения по подтверждениям при этом
+доставляются.
 
 ## Минимум переменных
 
@@ -59,6 +76,9 @@ PORTAL_APPROVAL_MODE=telegram
 PORTAL_SPA_DIR=/opt/portalawg3/frontend
 ```
 
+`PORTAL_ENDPOINT_HOST` нужен, пока ни у одного интерфейса не задано поле
+«Сервер»: без обоих значений портал не может собрать клиентский `.conf`.
+
 `approver.env`:
 
 ```text
@@ -68,5 +88,11 @@ PORTAL_TELEGRAM_WEBAPP_URL=https://vpn.example.com/tma
 PORTAL_PUBLIC_URL=https://vpn.example.com
 ```
 
-Полный разбор переменных — в [docs/INSTALL.md](../docs/INSTALL.md), настройка
-бота — в [docs/TELEGRAM.md](../docs/TELEGRAM.md).
+`PORTAL_PUBLIC_URL` нужен не только ссылкам в сообщениях: без него
+`POST /peers/{id}/config-links` и сброс пароля ссылкой отвечают 409. Токен
+читают оба процесса: портал проверяет `initData`, approver отправляет
+сообщения.
+
+Полный разбор переменных — в [docs/INSTALL.md](../docs/INSTALL.md). Настройка
+бота, режимов подтверждения и Mini App — в
+[docs/TELEGRAM.md](../docs/TELEGRAM.md).
