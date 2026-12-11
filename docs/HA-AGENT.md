@@ -168,11 +168,15 @@ FIFO `/run/portalawg3/keepalived/notify.fifo` создаёт keepalived. Аге�
 
 - таблицу `inet awgportal_shim` с DNAT `VIP:port` → `primary_ip:port` и SNAT
   обратного потока;
-- `ip rule` по `fwmark` и таблицу маршрутов для peer-сетей каждого интерфейса.
+- `ip rule` по `fwmark` и таблицу маршрутов для peer-сетей каждого интерфейса;
+- top-level `routes` из `version: 2` inventory: `ip route replace <to> dev
+  <via>` в main-таблице с `protocol 200` — для пакетов из policy-таблиц и для
+  LAN без mark. Чужой main-маршрут с тем же префиксом агент не перезаписывает
+  и отвечает ошибкой.
 
 На standby правил и демонов нет. При `deactivate` агент снимает правила и
-маршруты; при `stop` — останавливает демоны. Ручная правка nftables или
-`ip rule` ломает сверку и следующий `activate`.
+маршруты (только свои: `protocol 200`); при `stop` — останавливает демоны.
+Ручная правка nftables или `ip rule` ломает сверку и следующий `activate`.
 
 Примеры и разбор: `deploy/ha/host-shim/README.md`,
 `deploy/ha/host-shim/nftables.example`, `deploy/ha/network.example.yml`.

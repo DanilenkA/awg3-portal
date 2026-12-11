@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: portalAWG3 API
-  version: 0.33.0
+  version: 0.38.0
   description: |
     HTTP contract of the portalAWG3 control plane.
 
@@ -1221,10 +1221,13 @@ paths:
       operationId: createFirewallRule
       summary: Create an allow rule
       description: |
-        Creates a UI-owned allow rule and applies the ruleset. Errors:
-        firewall.zone_not_found, firewall.nat_invalid (a NAT or egress rule
-        without a usable target zone), validation.failed. A rule that repeats an
-        existing config rule is stored and reported as shadowed, not rejected.
+        Creates a UI-owned allow rule and applies the ruleset. A rule of a wan
+        zone without `viaZoneId` is an ingress rule: traffic entering that
+        interface may reach the destination, which is how a LAN reaches the
+        sites behind the router. Errors: firewall.zone_not_found,
+        firewall.nat_invalid (a NAT or egress rule without a usable target
+        zone), validation.failed. A rule that repeats an existing config rule is
+        stored and reported as shadowed, not rejected.
       tags:
         - firewall
       requestBody:
@@ -1320,9 +1323,10 @@ paths:
       operationId: createFirewallNatRule
       summary: Create a NAT rule
       description: |
-        Masquerades a source prefix behind an egress zone. Errors:
-        firewall.zone_not_found, validation.failed. In mode config the call is
-        rejected with 409 firewall.mode_read_only.
+        Masquerades a source prefix behind an egress zone. The egress zone may
+        be wan, mesh or client; `except` names destinations the masquerade must
+        not rewrite. Errors: firewall.zone_not_found, validation.failed. In mode
+        config the call is rejected with 409 firewall.mode_read_only.
       tags:
         - firewall
       requestBody:
@@ -3429,9 +3433,18 @@ paths:
         database names an owner, the preview reports it with
         import_v2.owners_not_transferred and per-row messages, not as an error.
 
-        Every key pair and every preshared key is re-issued (D12), so
+        Every key pair and every preshared key is re-issued, so
         configuration files exported from v2 stop working after the run. The
         preview reports this with keysReissued and notice.
+
+        The mappings of earlier imports are resolved against the current
+        database. `mappings.keep` counts the ones that still point at a live
+        row; those source rows are skipped. `mappings.remove` lists the stale
+        ones, each with its reason: the mapped row is gone (`target_missing`) or
+        the interface of a mapped peer is gone (`parent_missing`). The run
+        removes them and imports the rows again. A mapping whose target exists
+        but contradicts it (a peer of another interface, a non-VPN interface)
+        is a blocking `import_v2.mapping_mismatch` error, never a silent skip.
       tags:
         - import
       requestBody:
@@ -3468,10 +3481,13 @@ paths:
       summary: Run a migration from awg-portal 2.x
       description: |
         Applies the preview in one transaction. Every source row is mapped in
-        legacy_imports, so a repeated run skips the rows an earlier run
-        imported instead of duplicating them. Interfaces are started after the
-        transaction commits; a start failure leaves the row stored as degraded
-        and is reported per interface.
+        legacy_imports, so a repeated run of the same dump skips the rows an
+        earlier run imported instead of duplicating them. A mapping that points
+        at a deleted row is removed first, the source row is imported again, and
+        the run reports it in mappings.remove and mappingsRemoved; this is what
+        makes an import after deleting the imported interfaces work. Interfaces
+        are started after the transaction commits; a start failure leaves the
+        row stored as degraded and is reported per interface.
 
         The body is either multipart/form-data with the database file and
         acceptWarnings, or application/json with acceptWarnings for the
@@ -3552,8 +3568,9 @@ paths:
       summary: One registered node
       description: |
         Admin only. Returns the capabilities, the interfaces and the health of
-        one node. H0 has no owner-scoped interface state yet, so the interface
-        list is empty. The single-node mode has no registry and answers 404.
+        one node. The interface list carries the state this node publishes,
+        including the runtime it observed. The single-node mode has no registry
+        and answers 404.
       tags:
         - cluster
       parameters:
@@ -3911,8 +3928,9 @@ paths:
       description: |
         Admin only. Returns the operation state, its progress and the peer
         counter. The state waiting-handshake means the new owner runs the daemons
-        but not every enabled peer has reconnected yet; the operation is not
-        complete. A cancelled operation is terminal: the node read the request
+        but no enabled peer has reconnected yet; the operation is not
+        complete. The first fresh handshake of any enabled peer completes it. A
+        cancelled operation is terminal: the node read the request
         and stopped before the restart, or the stale sweep closed it while the
         node was gone. The cancelRequestedAt field marks a request the target
         node has not processed yet.
@@ -3976,6 +3994,603 @@ paths:
       responses:
         "202":
           description: The cancellation was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips:
+    get:
+      operationId: listDataVips
+      summary: List data VIP groups
+      description: |
+        Administrators see every group; an operator sees only the groups whose
+        members all belong to the account, otherwise the member list would leak
+        foreign interfaces.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The groups in creation order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVipList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createDataVip
+      summary: Create a data VIP group
+      description: |
+        Creates a group of existing interfaces. The address and the uplink are
+        immutable after creation. Errors: data_vip.address_conflict,
+        data_vip.address_reserved, data_vip.tunnel_overlap,
+        data_vip.members_required, data_vip.member_foreign_group,
+        validation.failed.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipCreate"
+      responses:
+        "201":
+          description: The created group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/preflight:
+    post:
+      operationId: preflightDataVip
+      summary: Check a group plan
+      description: |
+        Read-only check of a new group or an existing one: address conflicts,
+        tunnel overlaps, the current owner set and the split state. Nothing is
+        written.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipPreflightRequest"
+      responses:
+        "200":
+          description: The plan report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVipPreflight"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Stable group identifier.
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getDataVip
+      summary: Get a data VIP group
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateDataVip
+      summary: Change the note of a group
+      description: |
+        Only note changes. An address or an uplink in the body is refused with
+        data_vip.address_immutable: a changed address is a new group and a move
+        of its members.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipUpdate"
+      responses:
+        "200":
+          description: The updated group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteDataVip
+      summary: Dissolve a data VIP group
+      description: |
+        Every member returns to the node default and the group row is removed.
+        A split group is refused: converge it first.
+      tags:
+        - cluster
+      responses:
+        "204":
+          description: The group was dissolved.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/{id}/members:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: replaceDataVipMembers
+      summary: Replace the member set
+      description: |
+        Atomically replaces the members. The set must be non-empty. An operator
+        may change only a group whose members, before and after the change, all
+        belong to the account.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipMembersUpdate"
+      responses:
+        "200":
+          description: The updated group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/{id}/collapse:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: collapseDataVip
+      summary: Keep the address on one interface
+      description: |
+        Leaves the address on keepInterfaceId and returns the other members to
+        the node default. This is the preparation of a schema rollback: after it
+        every group has one member.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipCollapseRequest"
+      responses:
+        "200":
+          description: The collapsed group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/{id}/retry:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: retryDataVip
+      summary: Retry a degraded group
+      description: |
+        Clears the activation backoff of a degraded group and asks the owner loop
+        for a new attempt. The automatic retries stop after five failures.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataVip"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /data-vips/{id}/failover:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: failoverDataVip
+      summary: Move a group to another node
+      description: |
+        Starts the asynchronous move of the whole group. The confirmation repeats
+        the group address or the group id. A member of a multi-interface group
+        reached through POST /interfaces/{id}/failover is redirected here; the
+        operation then carries dataVipId and no interfaceId.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataVipFailoverRequest"
+      responses:
+        "202":
+          description: The operation was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterOperation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /placement-groups:
+    get:
+      operationId: listPlacementGroups
+      summary: List placement groups
+      description: |
+        Administrators see every group; an operator sees only the groups whose
+        members all belong to the account, otherwise the member list would leak
+        foreign interfaces.
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The groups in creation order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroupList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createPlacementGroup
+      summary: Create a placement group
+      description: |
+        Creates a co-location group of at least two existing interfaces. The
+        members keep their own data VIPs; the group only constrains their
+        leases. Errors: placement_group.name_conflict,
+        placement_group.member_foreign_group, placement_group.member_not_owned,
+        validation.failed.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlacementGroupCreate"
+      responses:
+        "201":
+          description: The created group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /placement-groups/preflight:
+    post:
+      operationId: preflightPlacementGroup
+      summary: Check a placement plan
+      description: |
+        Read-only check of a new group or an existing one: the current owner set,
+        the incomplete state and the warnings. Nothing is written. An operator
+        may check only a plan of own interfaces or a group the account wholly
+        owns (403 placement_group.member_not_owned otherwise).
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlacementGroupPreflightRequest"
+      responses:
+        "200":
+          description: The plan report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroupPreflight"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /placement-groups/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Stable group identifier.
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getPlacementGroup
+      summary: Get a placement group
+      tags:
+        - cluster
+      responses:
+        "200":
+          description: The group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updatePlacementGroup
+      summary: Rename a placement group or change its note
+      description: |
+        The member set has its own endpoint. Errors:
+        placement_group.name_conflict, placement_group.not_found,
+        placement_group.member_not_owned, validation.failed.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlacementGroupUpdate"
+      responses:
+        "200":
+          description: The updated group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deletePlacementGroup
+      summary: Dissolve a placement group
+      description: |
+        The members keep their leases and their data VIPs; only the co-location
+        constraint goes away. A running move of the group answers
+        placement_group.operation_busy.
+      tags:
+        - cluster
+      responses:
+        "204":
+          description: The group was removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /placement-groups/{id}/members:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: replacePlacementGroupMembers
+      summary: Replace the member set
+      description: |
+        Atomically replaces the members of a group. An interface belongs to at
+        most one placement group; a member of another group answers
+        placement_group.member_foreign_group. An operator may change only a
+        group whose members all belong to the account before and after the
+        change.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlacementGroupMembersUpdate"
+      responses:
+        "200":
+          description: The updated group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacementGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /placement-groups/{id}/failover:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: failoverPlacementGroup
+      summary: Move a placement group to another node
+      description: |
+        Starts the asynchronous move of the whole group: every member drains,
+        releases and is claimed by the target as one unit, so the group never
+        serves from two nodes. The confirmation repeats the group name or the
+        group id. A member of a multi-interface placement group reached through
+        POST /interfaces/{id}/failover is redirected here; the operation then
+        carries placementGroupId and no interfaceId.
+      tags:
+        - cluster
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlacementGroupFailoverRequest"
+      responses:
+        "202":
+          description: The operation was created.
           content:
             application/json:
               schema:
@@ -4505,7 +5120,7 @@ components:
         addressV4:
           type: string
           description: Interface tunnel address in CIDR notation.
-          example: 10.60.10.1/24
+          example: 192.0.2.1/24
         addressV6:
           type: string
         listenPort:
@@ -4526,7 +5141,14 @@ components:
             Data-plane VIP of this interface. Null means the interface uses the
             common PORTAL_HA_VIP_DATA of the node. One IPv4 unicast literal, no
             prefix and no port. Unique among the interfaces of the cluster and
-            outside every tunnel subnet.
+            outside every tunnel subnet. Computed from the group membership.
+        vipGroupId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            The data VIP group that serves the address of this interface. Null
+            means the interface serves the node default.
         dns:
           type: array
           maxItems: 8
@@ -4594,7 +5216,7 @@ components:
           type: string
         vipAddress:
           type: string
-          example: 10.63.20.63
+          example: 192.0.2.20
         observedState:
           type: string
         running:
@@ -4761,9 +5383,17 @@ components:
           type: string
           nullable: true
           description: |
-            Data-plane VIP of this interface. Omitted or empty keeps the common
-            PORTAL_HA_VIP_DATA. One IPv4 unicast literal, no prefix and no
+            Data-plane VIP shortcut of this interface. Omitted or empty keeps the
+            common PORTAL_HA_VIP_DATA. A known address joins its group, a new one
+            creates a group of one. One IPv4 unicast literal, no prefix and no
             port, unique among the interfaces and outside every tunnel subnet.
+        vipGroupId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            Joins an existing group explicitly. Both vipAddress and vipGroupId may
+            be set only when they name the same group.
         dns:
           type: array
           maxItems: 8
@@ -4803,9 +5433,16 @@ components:
           type: string
           nullable: true
           description: |
-            Replaces the per-interface data VIP. An empty string returns the
-            interface to the common PORTAL_HA_VIP_DATA; an omitted field keeps
-            the stored address. Same format and uniqueness rules as create.
+            Replaces the group membership shortcut. An empty string leaves the
+            group for the common PORTAL_HA_VIP_DATA; an omitted field keeps the
+            stored membership. Same format and uniqueness rules as create.
+        vipGroupId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            Joins an existing group. An omitted field keeps the membership; a
+            leave uses vipAddress with an empty string.
         dns:
           type: array
           maxItems: 8
@@ -5824,7 +6461,7 @@ components:
           format: uuid
         toCidr:
           type: string
-          example: 10.60.1.0/24
+          example: 192.0.2.0/24
         protocol:
           $ref: "#/components/schemas/FirewallProtocol"
         ports:
@@ -5881,7 +6518,7 @@ components:
           format: uuid
         toCidr:
           type: string
-          example: 10.60.1.0/24
+          example: 192.0.2.0/24
         protocol:
           $ref: "#/components/schemas/FirewallProtocol"
         ports:
@@ -5937,6 +6574,7 @@ components:
         - sourceCidr
         - outZoneId
         - masquerade
+        - except
         - source
         - createdAt
         - updatedAt
@@ -5949,12 +6587,22 @@ components:
           format: uuid
         sourceCidr:
           type: string
-          example: 10.11.12.0/24
+          example: 198.51.100.0/24
         outZoneId:
           type: string
           format: uuid
         masquerade:
           type: boolean
+        except:
+          type: array
+          description: |
+            Destinations the masquerade does not rewrite, as canonical IPv4
+            prefixes. Empty means every destination is masqueraded.
+          items:
+            type: string
+          example:
+            - 192.0.2.10/32
+            - 192.0.2.11/32
         source:
           $ref: "#/components/schemas/FirewallRuleSource"
         configKey:
@@ -5994,6 +6642,13 @@ components:
         masquerade:
           type: boolean
           default: true
+        except:
+          type: array
+          description: |
+            Destinations the masquerade must not rewrite. Every entry is a
+            canonical IPv4 prefix; the list is sorted and deduplicated.
+          items:
+            type: string
     FirewallChainStatus:
       type: object
       additionalProperties: false
@@ -7634,12 +8289,66 @@ components:
           type: integer
         errors:
           type: integer
+    V2MappingView:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - legacyId
+        - targetId
+        - reason
+      properties:
+        kind:
+          type: string
+          enum:
+            - interface
+            - peer
+        legacyId:
+          type: string
+          description: The identifier v2 used for the mapped row.
+        targetId:
+          type: string
+          format: uuid
+          description: The v3 row the mapping points at; the row is gone.
+        reason:
+          type: string
+          enum:
+            - target_missing
+            - parent_missing
+          description: |
+            Why the mapping cannot be kept: the mapped row is gone, or the
+            interface of a mapped peer is gone.
+    V2MappingPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - keep
+        - create
+        - remove
+      properties:
+        keep:
+          type: integer
+          description: |
+            Stored mappings that point at a live row; their source rows are
+            skipped.
+        create:
+          type: integer
+          description: |
+            Rows that will write a new mapping: created and adopted rows.
+        remove:
+          type: array
+          description: |
+            Stale mappings the run removes before it imports their rows again.
+            Each entry is an explicit, audited event, not a silent skip.
+          items:
+            $ref: "#/components/schemas/V2MappingView"
     V2ImportPreview:
       type: object
       additionalProperties: false
       required:
         - source
         - summary
+        - mappings
         - interfaces
         - peers
         - warnings
@@ -7652,6 +8361,8 @@ components:
           $ref: "#/components/schemas/V2SourceInfo"
         summary:
           $ref: "#/components/schemas/V2ImportSummary"
+        mappings:
+          $ref: "#/components/schemas/V2MappingPlan"
         interfaces:
           type: array
           items:
@@ -7672,7 +8383,7 @@ components:
           type: boolean
         keysReissued:
           type: boolean
-          description: Every key pair and preshared key is generated anew (D12).
+          description: Every key pair and preshared key is generated anew.
         notice:
           type: string
     V2AppliedInterface:
@@ -7703,6 +8414,7 @@ components:
       required:
         - source
         - summary
+        - mappings
         - interfaces
         - peers
         - warnings
@@ -7712,12 +8424,15 @@ components:
         - notice
         - createdInterfaces
         - createdPeers
+        - mappingsRemoved
         - applied
       properties:
         source:
           $ref: "#/components/schemas/V2SourceInfo"
         summary:
           $ref: "#/components/schemas/V2ImportSummary"
+        mappings:
+          $ref: "#/components/schemas/V2MappingPlan"
         interfaces:
           type: array
           items:
@@ -7744,6 +8459,10 @@ components:
           type: integer
         createdPeers:
           type: integer
+        mappingsRemoved:
+          type: integer
+          description: |
+            Stale mappings the run removed before it imported their rows again.
         applied:
           type: array
           items:
@@ -7753,6 +8472,26 @@ components:
       enum:
         - single
         - ha
+    ClusterWebIngress:
+      type: string
+      description: |
+        How clients reach the web UI.
+
+        - `vip`: `PORTAL_HA_VIP_WEB` is mandatory and keepalived moves the web
+          VIP.
+        - `nlb`: an external load balancer fronts the node addresses; the web
+          VIP is optional and names the expected entry address.
+        - `cloudflared`: the UI listens on loopback and a Cloudflare Tunnel is
+          the only entry.
+        - `loopback`: the UI listens on loopback with no external entry.
+
+        The field is absent in single-node mode, where there is no entry
+        topology to describe.
+      enum:
+        - vip
+        - nlb
+        - cloudflared
+        - loopback
     ClusterNodeStatus:
       type: string
       enum:
@@ -7840,6 +8579,10 @@ components:
       properties:
         web:
           type: string
+          description: |
+            The web VIP in the `vip` mode; the expected entry address (for
+            example, the NLB's internal address) in `nlb`; empty in
+            `cloudflared` and `loopback`, where no web VIP exists.
         data:
           type: string
     ClusterVersions:
@@ -7862,6 +8605,435 @@ components:
           type: integer
         schemaMax:
           type: integer
+    DataVip:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - address
+        - uplink
+        - note
+        - state
+        - members
+        - topologyMismatch
+        - present
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        address:
+          type: string
+          description: The IPv4 unicast address served by the whole group.
+        uplink:
+          type: string
+          description: |
+            The host uplink of the address. Empty until the agent reports it; it
+            never changes after it is learned.
+        note:
+          type: string
+        state:
+          type: string
+          enum:
+            - single
+            - standby
+            - activating
+            - healthy
+            - degraded
+            - split
+            - incomplete
+          description: |
+            healthy: every member is active on one owner. activating: the owner
+            has the leases and the address is being raised. degraded: a member
+            failed to activate and the address is withdrawn. split: the members
+            are owned by different nodes. incomplete: a member is disabled or
+            desired down. single: the portal runs without HA.
+        ownerNodeId:
+          type: string
+          nullable: true
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/DataVipMember"
+        topologyMismatch:
+          type: boolean
+          description: |
+            The agent reports a different uplink for the address than the group
+            stores. The state is not changed; the screen warns.
+        present:
+          type: boolean
+          description: The address is observed on the owner.
+        warnings:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    DataVipMember:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceId
+        - name
+        - kernelName
+        - enabled
+        - leaseState
+        - epoch
+      properties:
+        interfaceId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kernelName:
+          type: string
+        enabled:
+          type: boolean
+        ownerNodeId:
+          type: string
+          nullable: true
+        leaseState:
+          type: string
+        epoch:
+          type: integer
+        desiredState:
+          type: string
+        running:
+          type: boolean
+        present:
+          type: boolean
+    DataVipList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DataVip"
+    DataVipCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - address
+        - uplink
+        - interfaceIds
+      properties:
+        address:
+          type: string
+          description: One IPv4 unicast literal without a prefix or a port.
+        uplink:
+          type: string
+          description: Host interface the address is assigned to.
+        note:
+          type: string
+        interfaceIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+    DataVipUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        address:
+          type: string
+          description: |
+            Accepted only to be refused: the address of a group is immutable and
+            answers data_vip.address_immutable.
+        uplink:
+          type: string
+          description: Accepted only to be refused, like address.
+        note:
+          type: string
+    DataVipMembersUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceIds
+      properties:
+        interfaceIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+    DataVipCollapseRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - keepInterfaceId
+      properties:
+        keepInterfaceId:
+          type: string
+          format: uuid
+    DataVipFailoverRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - toNodeId
+        - confirm
+      properties:
+        toNodeId:
+          type: string
+        confirm:
+          type: string
+          description: Repeats the group address or the group id.
+    DataVipPreflightRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        address:
+          type: string
+        uplink:
+          type: string
+        interfaceIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        dataVipId:
+          type: string
+          format: uuid
+          description: Checks an existing group instead of a plan.
+    DataVipPreflight:
+      type: object
+      additionalProperties: false
+      required:
+        - address
+        - uplink
+        - state
+        - members
+        - split
+        - incomplete
+        - topologyMismatch
+      properties:
+        address:
+          type: string
+        uplink:
+          type: string
+        state:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/DataVipMember"
+        owners:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+              format: uuid
+          description: The live owner of each member, grouped by node id.
+        split:
+          type: boolean
+        incomplete:
+          type: boolean
+        topologyMismatch:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
+    PlacementGroup:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - note
+        - state
+        - members
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Operator-facing name, unique across the cluster.
+        note:
+          type: string
+        state:
+          type: string
+          enum:
+            - single
+            - standby
+            - activating
+            - healthy
+            - degraded
+            - incomplete
+          description: |
+            healthy: every member is active on one owner. activating: the owner
+            holds the whole unit and the members are being raised. degraded: a
+            member failed to activate. incomplete: the members are owned by
+            different nodes, a member has no owner next to an owned one, or a
+            member is disabled or desired down; no member of the group serves
+            until it converges. single: the portal runs without HA.
+        ownerNodeId:
+          type: string
+          nullable: true
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlacementGroupMember"
+        warnings:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PlacementGroupMember:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceId
+        - name
+        - kernelName
+        - enabled
+        - leaseState
+        - epoch
+      properties:
+        interfaceId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kernelName:
+          type: string
+        enabled:
+          type: boolean
+        ownerNodeId:
+          type: string
+          nullable: true
+        leaseState:
+          type: string
+        epoch:
+          type: integer
+        desiredState:
+          type: string
+        running:
+          type: boolean
+        vipAddress:
+          type: string
+          description: |
+            The effective address of the member. Empty means the node default VIP
+            of the owner.
+    PlacementGroupList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlacementGroup"
+    PlacementGroupCreate:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - interfaceIds
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        note:
+          type: string
+        interfaceIds:
+          type: array
+          minItems: 2
+          items:
+            type: string
+            format: uuid
+    PlacementGroupUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        note:
+          type: string
+    PlacementGroupMembersUpdate:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceIds
+      properties:
+        interfaceIds:
+          type: array
+          minItems: 2
+          items:
+            type: string
+            format: uuid
+    PlacementGroupFailoverRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - toNodeId
+        - confirm
+      properties:
+        toNodeId:
+          type: string
+        confirm:
+          type: string
+          description: Repeats the group name or the group id.
+    PlacementGroupPreflightRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        interfaceIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        placementGroupId:
+          type: string
+          format: uuid
+          description: Checks an existing group instead of a plan.
+    PlacementGroupPreflight:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - members
+        - incomplete
+      properties:
+        state:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlacementGroupMember"
+        owners:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+              format: uuid
+          description: The live owner of each member, grouped by node id.
+        incomplete:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: string
     ClusterStatus:
       type: object
       additionalProperties: false
@@ -7876,6 +9048,13 @@ components:
       properties:
         mode:
           $ref: "#/components/schemas/ClusterMode"
+        webIngress:
+          $ref: "#/components/schemas/ClusterWebIngress"
+        webListen:
+          type: string
+          description: |
+            The local HTTP address this node serves on. An entry proxy (NLB or
+            tunnel connector) connects here.
         nodes:
           type: array
           items:
@@ -7902,6 +9081,21 @@ components:
           $ref: "#/components/schemas/ClusterUpdateStatus"
         network:
           $ref: "#/components/schemas/ClusterNetwork"
+        dataVips:
+          type: array
+          description: |
+            The data VIP groups with their membership, owner and warnings. A
+            split group, an incomplete group and a topology mismatch are visible
+            here and in the alerts list.
+          items:
+            $ref: "#/components/schemas/DataVip"
+        placementGroups:
+          type: array
+          description: |
+            The placement groups with their membership and state. An incomplete
+            group is visible here and in the alerts list.
+          items:
+            $ref: "#/components/schemas/PlacementGroup"
     ClusterInterface:
       type: object
       additionalProperties: false
@@ -8129,12 +9323,12 @@ components:
         draining: the health marker is gone and the owner waits for the VIP;
         for a node update or reboot the node answers 503 on readiness.
         released: the old data plane is stopped and the lease is free.
-        waiting-handshake: the new owner runs the daemons; the peers have not
+        waiting-handshake: the new owner runs the daemons; no enabled peer has
         reconnected yet. installing: the agent verifies and installs the
         bundle and the node restarts. rebooting: the node reboots.
         rolling-back: the node switches back to an installed release.
         verifying: the new process answers and the agent reports the running
-        release. completed: every enabled peer reconnected, or the node
+        release. completed: at least one enabled peer reconnected, or the node
         update, reboot, rollback or drain is done. failed: the operation was
         stopped; the error explains why. cancelled: the operator cancelled the
         operation, or the stale sweep closed it after the executor went away.
@@ -8186,6 +9380,18 @@ components:
           format: uuid
           nullable: true
           description: The interface of a data-plane move; absent for a role transfer.
+        dataVipId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            The data VIP group of a group move. Exactly one of interfaceId,
+            dataVipId and placementGroupId is set for a data-plane operation.
+        placementGroupId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The placement group of a group move.
         state:
           $ref: "#/components/schemas/ClusterOperationState"
         progress:
@@ -8384,6 +9590,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ClusterPolicyRule"
+        vips:
+          type: array
+          description: |
+            The virtual addresses the local agent observes, with the member list
+            from its topology file. The portal compares it with the stored
+            groups and reports a topology mismatch.
+          items:
+            $ref: "#/components/schemas/ClusterVIPObservation"
+    ClusterVIPObservation:
+      type: object
+      additionalProperties: false
+      required:
+        - address
+        - uplink
+        - present
+      properties:
+        address:
+          type: string
+        uplink:
+          type: string
+        present:
+          type: boolean
+        primary:
+          type: string
+        interfaces:
+          type: array
+          items:
+            type: string
     ClusterNATRule:
       type: object
       additionalProperties: false

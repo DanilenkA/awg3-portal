@@ -15,8 +15,8 @@ singleton-роли и lifecycle обновления. Одиночная уст�
   идемпотентности в PostgreSQL; SSE между нодами через `LISTEN/NOTIFY`;
   `GET /cluster`, drain/undrain, `X-Portal-Node`.
 - **Data plane active/backup.** Lease с `epoch`, один владелец интерфейса,
-  per-interface `vipAddress`, lease-gated keepalived, B1 закрыт сбросом
-  conntrack в окне активации.
+  per-interface `vipAddress`, lease-gated keepalived, сброс conntrack в окне
+  активации.
 - **portal-agent.** Демоны, NAT-шим `awgportal_shim`, policy routing,
   точечные `add_peer`/`remove_peer`, update/rollback/reboot по сокету `0600`.
 - **Singleton-роли.** `approver` и фоновые задачи через `role_leases` с TTL;

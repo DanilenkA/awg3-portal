@@ -47,6 +47,27 @@ sudo systemctl reload-or-restart portalawg3-approver
 Повторный старт идемпотентен: если ничего не изменилось, в логе
 `bot profile already up to date`.
 
+## HA-контур
+
+`deploy/ha/` — образцы для двух нод: `network.example.yml` (inventory агента),
+`agent.env.example`, keepalived-конфиг и lease-тест, Angie-upstream, health-check
+и host-shim с примером nftables. Установка — [docs/HA-INSTALL.md](../docs/HA-INSTALL.md),
+эксплуатация — [docs/HA-RUNBOOK.md](../docs/HA-RUNBOOK.md).
+
+- `network.example.yml` — `version: 3` с блоком `data_vips`: адрес принадлежит
+  группе интерфейсов, а не одному интерфейсу. Top-level `routes` (`to`/`via`)
+  ставят маршрут в main-таблицу через другой туннель. Версии 1 и 2 читаются как
+  прежде; повтор адреса между блоками — ошибка.
+- `portal.env` — `PORTAL_WEB_INGRESS` выбирает вход: `vip`, `nlb`,
+  `cloudflared` или `loopback`. Web VIP обязателен только в `vip`; в
+  `cloudflared` и `loopback` `PORTAL_HTTP_ADDR` должен быть loopback-адресом.
+- Keepalived двигает только data VIP. Web-адрес портал не программирует ни в
+  одном режиме.
+- NAT-исключения (`except`) и выход в client/mesh-зону настраиваются в панели,
+  а не в этих файлах.
+- `/placement-groups` — путь API. Отдельной SPA-страницы нет: группы размещения
+  живут на экране «Кластер» и на странице интерфейсов.
+
 ## Домен и сертификат
 
 1. Публичный HTTPS-адрес портала. `PORTAL_TELEGRAM_WEBAPP_URL` принимает только

@@ -1,228 +1,237 @@
 # HA-RUNBOOK: эксплуатация двухнодового контура
 
-Документ для администратора, который уже поставил HA-контур по
-[HA-INSTALL.md](HA-INSTALL.md). Топология и границы —
-[HA-TOPOLOGY.md](HA-TOPOLOGY.md), обновление и откат —
-[HA-UPGRADE.md](HA-UPGRADE.md), агент — [HA-AGENT.md](HA-AGENT.md).
+Ежедневные проверки и действия при отказах. Установка —
+[HA-INSTALL.md](HA-INSTALL.md), топология — [HA-TOPOLOGY.md](HA-TOPOLOGY.md),
+обновление — [HA-UPGRADE.md](HA-UPGRADE.md), приёмка —
+[HA-ACCEPTANCE.md](HA-ACCEPTANCE.md).
 
-Все примеры используют documentation-диапазоны: `192.0.2.11` и `192.0.2.12` —
-ноды, `192.0.2.10` — web-вход (NLB), `198.51.100.10` — data VIP. Замените их
-на свои адреса.
+Команды выполняются с рабочей станции администратора. `NODE_A` и `NODE_B` —
+адреса нод, `BASE` — web-вход (NLB или VIP), `IFACE` — kernel name интерфейса.
+Пароли и токены в команды не подставляйте: DSN читается из `db.dsn`, сессия — из
+cookie.
 
-## 1. Что где лежит
-
-| Что | Где |
-| --- | --- |
-| Конфигурация портала | `/etc/portalawg3/portal.env`, `0600 root:root` |
-| Секреты портала | `/etc/portalawg3/{db.dsn,secret.key,telegram.token}`, `0600 portalawg3` |
-| Конфигурация агента | `/etc/portalawg3/agent.env`, `0640 root:portalawg3` |
-| Inventory агента | `/etc/portalawg3/ha-network.yml` |
-| Сокет агента | `/run/portalawg3/agent.sock`, `0600` |
-| Маркеры keepalived | `/run/portalawg3/health/{lease,dataplane}-<vip>.ok` |
-| Состояние агента | `/var/lib/portalawg3-agent/state.json` |
-| Релизы | `/opt/portalawg3/releases/<версия>/` |
-| Шаблоны HA | `/usr/local/share/portalawg3/deploy/ha/` |
-
-`/run/portalawg3` сохраняется при остановке портала
-(`RuntimeDirectoryPreserve=yes`): сокет агента и маркеры keepalived не
-исчезают. Каталог очищается только перезагрузкой.
-
-## 2. Быстрая проверка
+## 1. Быстрая проверка
 
 ```bash
-for h in 192.0.2.11 192.0.2.12; do
-  ssh admin@"$h" 'for u in portalawg3-agent portalawg3 keepalived angie; do
-    printf "%s=%s " "$u" "$(systemctl is-active "$u")"; done; echo;
+for h in "$NODE_A" "$NODE_B"; do
+  ssh "$h" 'for u in portalawg3-agent portalawg3 keepalived angie; do
+    printf "%s=%s " "$u" "$(systemctl is-active $u)"; done; echo;
     curl -sS -o /dev/null -w "readyz=%{http_code}\n" http://127.0.0.1:8080/readyz'
 done
-curl -sS -o /dev/null -w 'vip=%{http_code}\n' http://192.0.2.10/healthz
+curl -sS -o /dev/null -w 'web=%{http_code}\n' "$BASE/healthz"
 ```
 
-Состояние кластера — только API, без SQL:
+Кластер (нужна сессия admin):
 
 ```bash
-curl -fsS -b cookies -H 'Accept: application/json' \
-  https://vpn.example.com/cluster | jq '{mode, nodes: [.nodes[] | {id,status,version}], roles}'
+curl -fsS -b cookies "$BASE/cluster" | jq '{mode, nodes: [.nodes[] | {id, status, stale}],
+  leases: [.ownership.leases[] | {interfaceId, ownerNodeId, state, epoch}]}'
 ```
 
-VIP и демоны на каждой ноде:
+Состояние лиз и узлов в базе:
 
-```bash
-ip -brief address show
-sudo ss -lunp | grep -E '6333[0-9]'
-sudo nft list table inet awgportal_shim
-ip rule show
+```sql
+select id, status, last_seen_at from nodes order by id;
+select i.kernel_name, l.owner_node_id, l.state, l.epoch, l.vip_address
+  from interface_leases l join interfaces i on i.id = l.interface_id;
 ```
 
-Маркеры: `ls -l /run/portalawg3/health/`. На владельце интерфейса свежие
-`lease-<vip>.ok` и `dataplane-<vip>.ok`; на standby маркеров нет.
-
-## 3. Порядок запуска после перезагрузки
-
-1. `portalawg3-agent` — создаёт `/run/portalawg3` и сокет.
-2. `portalawg3` — проверяет сокет и canary `secret.key`.
-3. `keepalived` — поднимает VIP по маркерам.
-4. `angie` — слушает адрес ноды или web-VIP с `ip_nonlocal_bind`.
-5. `portalawg3-approver` — singleton, берёт роль по `role_leases`.
+Маркеры и VIP на ноде:
 
 ```bash
-sudo systemctl start portalawg3-agent
-sudo systemctl start portalawg3
-sudo systemctl start keepalived angie portalawg3-approver
+ssh "$NODE_A" 'ls -l /run/portalawg3/health; ip -brief address; sudo ss -lunp | grep <udp-port>'
 ```
 
-Агент должен стартовать раньше портала: юнит содержит
-`Before=portalawg3.service`. Если агент не поднялся, портал в HA-режиме не
-стартует.
+На владельце лежат свежие `lease-<vip>.ok` и `dataplane-<vip>.ok`; на standby
+их нет. Data VIP есть только на владельце.
 
-## 4. Статус, владение и роли
+## 2. Реальный статус и stale
 
-| Вопрос | Ответ |
-| --- | --- |
-| Кто владеет интерфейсом | `GET /cluster` → `ownership.leases[]`, или `GET /interfaces/{id}/ownership` |
-| Почему статус `stale` | `staleReason` в ответе; владелец не публикует runtime дольше `PORTAL_HA_STATUS_STALE_AFTER` |
-| Кто лидер approver | `GET /cluster` → `roles`; на экране «Кластер» |
-| Какие операции идут | `GET /cluster` → `operations[]`, подробно `GET /cluster/operations/{id}` |
-| Что видит агент | `GET /cluster` → `network` (`source: agent`), либо `portal-agent status` вручную |
+`GET /interfaces`, `/interfaces/{id}/status`, `/cluster` и
+`/interfaces/{id}/ownership` отдают runtime, который опубликовал владелец лизы:
+`running`, `pid`, `listenPort`, `peerCount`, `vipAddress`, `observedAt`,
+`stale`, `staleReason`. Значения одинаковы на обеих нодах и через VIP.
 
-Правило чтения статуса: runtime интерфейса публикует только владелец lease, а
-читают его все ноды. Если строка наблюдения отсутствует, `lease_epoch` чужой
-или наблюдение старше порога, статус `stale`, runtime нулевой. Это честное
-состояние, а не ошибка панели.
+`stale=true` означает одно из трёх:
 
-## 5. Drain, undrain, cancel
+1. владелец ещё не опубликовал строку;
+2. `lease_epoch` строки не совпадает с epoch лизы;
+3. наблюдение старше `PORTAL_HA_STATUS_STALE_AFTER` (по умолчанию 30 с).
 
-Drain выводит ноду из ротации, не трогая data plane и VIP:
+При stale runtime нулевой, `running=false`, `state` — последнее известное.
+Причина с возрастом и epoch написана в `staleReason`.
+
+Действия:
+
+1. Проверить `systemctl status portalawg3-agent` на владельце.
+2. Проверить lease: `state=active`, `epoch` совпадает с `lease_epoch`.
+3. Проверить `PORTAL_HA_STATUS_STALE_AFTER` и `PORTAL_HA_RENEW_INTERVAL`:
+   порог должен быть больше интервала продления.
+4. Если stale видит только одна нода, она, вероятно, на старой сборке и не
+   читает observation. Сверить `portal -version` на обеих.
+
+Переход в stale не порождает SSE-событие: писать в этот момент некому. Панель
+показывает его через 15-секундный fallback-опрос, отдельного события нет.
+
+## 3. Drain и undrain
 
 ```bash
-BASE=https://vpn.example.com
-# drain standby
-curl -fsS -b cookies -H 'Content-Type: application/json' \
-  -H "X-CSRF-Token: $CSRF" -d '{"confirm":"node-b"}' \
-  "$BASE/cluster/nodes/node-b/drain"
+# вывести ноду из ротации
+curl -fsS -b cookies -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"confirm":"node-b"}' "$BASE/cluster/nodes/node-b/drain"
+
 # вернуть в ротацию
-curl -fsS -b cookies -H 'Content-Type: application/json' \
-  -H "X-CSRF-Token: $CSRF" -d '{"confirm":"node-b"}' \
-  "$BASE/cluster/nodes/node-b/undrain"
-# отменить update/reboot/rollback
-curl -fsS -b cookies -H 'Content-Type: application/json' \
-  -H "X-CSRF-Token: $CSRF" -d '{"confirm":"<operation-id>"}' \
-  "$BASE/cluster/operations/<operation-id>/cancel"
+curl -fsS -b cookies -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"confirm":"node-b"}' "$BASE/cluster/nodes/node-b/undrain"
 ```
 
-- `/readyz` во время drain отвечает 503, open SSE-потоки закрываются через
-  `PORTAL_HA_DRAIN_DELAY`, затем HTTP-сервер.
-- Повторный drain идемпотентен. Drain и undrain не отменяются через `cancel`:
-  их снимает противоположная операция (409 `cluster.operation_not_cancellable`).
-- Если `undrain` сразу после drain закрылся `failed 5 % node_offline`, это
-  гонка с heartbeat: повторите через 20–60 с. Перезапуск портала drain не
-  снимает.
+Drain отвечает 202, `/readyz` становится 503, SSE закрывается через
+`PORTAL_HA_DRAIN_DELAY`, data plane и VIP не двигаются. Undrain снимает
+deadline, поток переподключается сам.
 
-## 6. Ручной failover интерфейса
+Край: undrain, отправленный сразу после завершения drain, может закрыться
+`failed 5 % node_offline` — sweep успевает увидеть ноду не в `online` до
+следующего heartbeat. Это гонка, а не сломанное состояние: повторить undrain
+через 20–60 с, операция проходит `completed`, нода остаётся `online`.
+Перезапуск `portalawg3` этот случай **не лечит**: процесс при старте сохраняет
+существующий `draining` (это операторское состояние) и сам его не снимает.
+SQL — не штатный путь.
+
+Отмена операции: `POST /cluster/operations/{id}/cancel` с `confirm`, равным id
+операции. Drain и undrain отменяются противоположной операцией, а не cancel.
+
+## 4. Failover data plane
+
+Ручной переезд:
 
 ```bash
-curl -fsS -b cookies -H 'Content-Type: application/json' \
-  -H "X-CSRF-Token: $CSRF" \
+curl -fsS -b cookies -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
   -d '{"toNodeId":"node-b","confirm":"<interface-id>"}' \
   "$BASE/interfaces/<interface-id>/failover"
 ```
 
-Проверка после переезда: операция `completed`, lease с новым `epoch` на целевой
-ноде, VIP и демон только там, `dataplane-<vip>.ok` свежий, клиент восстановил
-handshake. Ручной failover с живым клиентом даёт плановый перерыв около
-`PORTAL_HA_DRAIN_DELAY`; это окно drain, а не залипание.
+Операция проходит `draining → released → waiting-vip → waiting-handshake →
+completed`. VIP и демон переезжают вместе; второй интерфейс не двигается.
+Клиенты переподключаются после handshake, обычно 15–30 с.
 
-Если цель операции умерла, резервация не держит интерфейс: lease возвращается,
-операция закрывается `failed` с причиной «target node went offline».
+Автоматический переезд запускается потерей владельца: lease истекает через TTL,
+другая нода делает claim, VIP появляется только после свежего lease-маркера.
+Резервация активной операции не держит интерфейс за offline-целью: другая нода
+забирает lease, а операция закрывается `failed` с причиной
+`the target node went offline`.
 
-## 7. Недоступная база
+Если операция зависла:
 
-1. Демоны и VIP на владельце продолжают работать: данные уже в памяти, а
-   lease продлить нельзя.
-2. Lease-маркер стареет, keepalived уходит в FAULT и снимает VIP. Это
-   ожидаемое поведение: адрес без подтверждённого lease не держится.
-3. Новый владелец не появляется, пока база недоступна: захват требует строки
-   lease.
-4. После возврата базы портал пишет `ownership database is back`, lease
-   продлевается, VIP возвращается владельцу.
+1. `GET /cluster/operations/{id}`: `state`, `progress`, `message`.
+2. `waiting-handshake` ждёт первый handshake любого включённого пира; для data
+   VIP и группы размещения достаточно одного handshake на любом члене, остальные
+   клиенты подключаются фоном. `PeersReconnected=1/N` в отчёте — норма, а не
+   дефект: операция закрывается по первому свежему handshake, а не по всем
+   пирам. Таймера для живой цели нет — это известное ограничение. Проверить
+   клиента и `peer-status`; при потере цели резервация снимается автоматически.
+3. Проверить агент: `journalctl -u portalawg3-agent -n 100`.
+4. SQL для переезда не использовать.
 
-Проверять: журнал портала (`ownership database is unavailable/back`),
-маркеры, `ip -brief address`. SQL-правки не нужны и не являются штатным путём.
+## 5. Недоступна база
 
-## 8. Split-brain VRRP: проверка
+Портал отвечает 503, владелец переходит в `unsafe`: демоны продолжают работать,
+изменения не применяются. Lease-маркер стареет, keepalived уводит VIP в FAULT,
+трафик новых клиентов не принимается. После возврата БД владелец продолжает с
+тем же epoch; VIP возвращается по свежему маркеру.
 
-Разрыв control-сети даёт два MASTER. Data plane при этом остаётся один, потому
-что VIP требует свежего lease-маркера, а lease удерживает один узел. Web VIP
-может дублироваться: кворума на двух нодах нет.
+Проверки:
 
 ```bash
-# на обеих нодах: отдельная таблица, не трогает inet filter
+curl -sS -o /dev/null -w '%{http_code}\n' "$BASE/readyz"
+ssh "$NODE_A" 'journalctl -u portalawg3 -n 50 | grep -i "ownership database"'
+```
+
+HA PostgreSQL, Patroni, HAProxy и кворум — зона заказчика. Портал получает
+только DSN и не восстанавливает базу сам. PgBouncer не поддерживается.
+
+## 6. Split-brain и fence
+
+При разрыве control-сети обе ноды могут стать MASTER и поднять data VIP. Lease
+оставляет один data plane, но VIP на время разрыва дублируется. Проверка
+разрыва (отдельная таблица, `inet filter` не трогается):
+
+```bash
 sudo nft add table inet ha_split
 sudo nft add chain inet ha_split input '{ type filter hook input priority -10 ; policy accept ; }'
 sudo nft add rule inet ha_split input ip protocol 112 drop
 # снять: sudo nft delete table inet ha_split
 ```
 
-Ожидание: оба узла MASTER, web VIP на обоих, data VIP только у владельца
-lease. После снятия правила один узел BACKUP, VIP дедуплицируются. Это тест
-поведения, а не разрешение на split-brain: power fence остаётся обязательным
-для строгого контура.
+VRRP — IP protocol 112, не UDP. Правило `udp dport 112` разрыв не создаёт.
 
-## 9. Обновление, перезагрузка, откат
+Действия при двух MASTER в production:
 
-Порядок и проверки — [HA-UPGRADE.md](HA-UPGRADE.md). Коротко:
+1. Изолировать одну ноду: остановить `keepalived` и `portalawg3`, не удаляя
+   данные.
+2. Проверить lease и маркеры, оставить владельцем одну ноду.
+3. Вернуть вторую ноду standby и убедиться, что VIP не двоится.
 
-- обновляется только standby, владелец — после переезда интерфейсов;
-- `portal-agent` обновляется отдельным шагом;
-- `reboot` допускается только для standby;
-- откат переключает симлинки, схема не откатывается;
-- `cancel` в `installing` или `verifying` — best-effort: если релиз успел
-  установиться, нужен ручной `rollback`.
+`softdog` — локальный watchdog, перезагружает зависшую ноду, но network
+partition не закрывает. Рекомендация (решение владельца не принято): softdog +
+lease/FAULT как дополнительный слой, power fence (IPMI/Proxmox) — для строгого
+split-brain. Пока power fence нет, риск двух data plane на время partition
+остаётся.
 
-## 10. Бэкап и восстановление
+## 7. Секреты
 
-Обязательный минимум на каждом узле и вне его:
+| Файл | Владелец | Режим | Кто читает |
+| --- | --- | --- | --- |
+| `db.dsn`, `secret.key`, `telegram.token` | `portalawg3:portalawg3` | `0600` | портал |
+| `portal.env`, `approver.env` | `root:root` | `0600` | systemd |
+| `agent.env` | `root:portalawg3` | `0640` | агент |
+| `release-key.asc` | `root:root` | `0644` | агент |
 
-1. `secret.key` — без него приватные ключи пиров в базе не прочитать.
-2. Дамп PostgreSQL — согласованно с writer-endpoint.
-3. `/etc/portalawg3/` (env, DSN, inventory), юниты systemd, `state.json`
-   агента.
-4. Публичный `release-key.asc` и версии релизов в `/opt/portalawg3/releases/`.
+`secret.key` один на обе ноды; при расхождении нода не стартует (canary).
+Замена ключа — на обеих нодах с рестартом портала; без ключа приватные ключи
+пиров в базе не прочитать. Бэкап ключа хранится вместе с дампом базы.
 
-Порядок восстановления ноды: остановить портал и агент, вернуть файлы и
-релизы, поднять агент, затем портал, затем keepalived и Angie. Пустую базу до
-старта портала не оставляйте: портал применяет миграции на старте, поэтому
-сначала restore, потом start.
+`portal-agent` работает от root с ограниченным набором capabilities и управляет
+TUN, DNAT/SNAT, nftables-шимом и маршрутами; `portalawg3` имеет
+`CAP_NET_ADMIN`/`CAP_NET_RAW` только для firewall-менеджера, а DNAT/SNAT и
+маршрутами не управляет. Секреты не печатать в тикеты, логи и переписку.
 
-## 11. Диагностика
+## 8. Схема и версии
+
+```bash
+portal -version                 # версия, коммит, контракт, диапазон схемы
+portal migrate                  # миграции + подъём cluster_meta.schema.max
+```
+
+`portal migrate` применяет миграции и в том же advisory-lock поднимает
+`cluster_meta.schema.max` до применённой версии. Вниз потолок не двигается,
+ручной SQL не нужен. Старый бинарь на новой схеме не стартует: его
+`PORTAL_SCHEMA_MAX` ниже сохранённого потолка.
+
+Обновление — только через standby по [HA-UPGRADE.md](HA-UPGRADE.md). Откат
+переключает симлинки и не откатывает схему; релиз, не поддерживающий текущую
+схему, отклоняется.
+
+## 9. Диагностика
 
 | Симптом | Где смотреть |
 | --- | --- |
-| портал не стартует: `PORTAL_HA_AGENT_SOCKET` | `systemctl status portalawg3-agent`, наличие `/run/portalawg3/agent.sock` |
+| портал не стартует: `PORTAL_HA_AGENT_SOCKET` | сокет агента: `systemctl status portalawg3-agent`, `/run/portalawg3` |
 | портал не стартует: canary | `secret.key` отличается от кластера |
-| lease не переезжает | `GET /cluster`, `nodes.status` (draining/offline), журнал портала |
-| VIP на standby или без lease | `ip -brief addr`, свежесть маркеров, `journalctl -u keepalived` |
-| два MASTER | VRRP unicast, `ip protocol 112`, внешний fence |
-| shim флапает | два активных интерфейса на одной ноде, `nft list table inet awgportal_shim` |
-| reboot/update отказал `read-only file system` | `PORTAL_AGENT_UPDATES_DIR`, права каталога |
-| reboot отказал `active data plane` | устаревший `state.json`, фактическое владение lease |
-| SSE не идёт между нодами | `LISTEN portal_changes`, прямой DSN без PgBouncer |
-| `sendmmsg: operation not permitted` | окно активации, `conntrack -L`, шим; в 1.2.0 закрыто сбросом conntrack |
+| портал не стартует: `schema.max` | `portal migrate`; старый бинарь на новой схеме |
+| статус `stale`, `running=false` | агент владельца, lease/epoch, `PORTAL_HA_STATUS_STALE_AFTER` |
+| VIP не переезжает | маркеры `lease-*.ok`, `keepalived -t`, журнал keepalived |
+| VIP на standby | маркеры и lease; VIP без lease не держится |
+| lease не переходит | `nodes.status`, резервация операции, TTL; SQL не использовать |
+| `undrain` → `node_offline` | гонка с heartbeat: повторить undrain через 20–60 с; перезапуск портала `draining` не снимает |
+| нет SSE между нодами | прямой DSN, `LISTEN portal_changes`, журнал `change listener` |
+| демон не отправляет UDP (`sendmmsg: EPERM`) | гонка активации: VIP поднялся раньше DNAT-шима и демона, conntrack без DNAT, ответ после SNAT падает на confirm clash. Закрыто в 1.2.0 и подтверждено живым клиентом во время failover: шим ставится до старта демонов, conntrack-записи окна активации снимаются перед стартом. Проверить `nft list table inet awgportal_shim`, `conntrack -L` и журнал агента `conntrack entries of the activation window were removed` |
+| shim флапает | два активных интерфейса, `state.json` агента, `nft list table inet awgportal_shim` |
+| update `update_verify_failed` | подпись, `SHA256SUMS`, `RELEASE.json`; проверку не отключать |
 
-Журналы: `journalctl -u portalawg3 -u portalawg3-agent -u portalawg3-approver
--u keepalived -u angie`. Каждый ответ API несёт `X-Request-ID` и
-`X-Portal-Node`; по ним запрос находится в журнале ответившей ноды.
+## 10. Что читать дальше
 
-## 12. Чего не делать
-
-- Не двигать VIP и не править `ip rule`, `nftables` и маршруты руками: агент
-  пересобирает их при `activate`/`deactivate`, а ручная правка ломает сверку.
-- Не писать в таблицы lease, узлов и операций через SQL: единственный штатный
-  путь — API и агент. SQL-запись оставляет состояние, которое продукт не
-  умеет согласовать.
-- Не обновлять владельца data plane и не перезагружать его до переезда
-  интерфейсов.
-- Не запускать второй `approver` без `PORTAL_HA_ENABLED=true`: без HA он не
-  видит роль и начнёт второй polling.
-- Не оставлять `PORTAL_APPROVAL_MODE=telegram` без валидного токена: процесс
-  не стартует.
+- [HA-INSTALL.md](HA-INSTALL.md) — установка и порядок запуска.
+- [HA-TOPOLOGY.md](HA-TOPOLOGY.md) — топология, NLB и data VIP, статус, fence.
+- [HA-UPGRADE.md](HA-UPGRADE.md) — обновление, откат, schema.max.
+- [HA-AGENT.md](HA-AGENT.md) — `portal-agent`, сокет, права, команды.
+- [HA-ACCEPTANCE.md](HA-ACCEPTANCE.md) — чек-лист, статус и skip-пункты.

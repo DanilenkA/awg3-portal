@@ -41,10 +41,10 @@ Angie/nginx-совместимый конфиг, keepalived 2.2. Другие в
 | PostgreSQL | **HA PostgreSQL обязателен для production**: Patroni 3+ с etcd и HAProxy writer `:5432` (или managed HA-кластер). Один PostgreSQL — только тестовый контур: он единая точка отказа. Портал получает только DSN; бэкап, failover, кворум и мониторинг БД — ответственность заказчика |
 | PgBouncer | не поддерживается: transaction pooling ломает `LISTEN` и session advisory locks; нужен прямой DSN до PostgreSQL |
 | `PORTAL_SECRET_KEY` | один и тот же ключ на обеих нодах; при расхождении нода не стартует |
-| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.2.0 (контракт 0.33.0) несёт миграции `00021`–`00028` и требует схему 28; `portal migrate` поднимает `cluster_meta.schema.max` |
+| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.4.0 несёт миграции до `00031` (NAT `except`, группы data VIP, группы размещения) и требует схему 31; `portal migrate` поднимает `cluster_meta.schema.max` |
 | NTP | синхронизация обеих нод; дрейф больше TTL/3 — красный статус |
 | Control-сеть | VRRP и `ip rule` по отдельному интерфейсу, не по клиентскому |
-| Общее хранилище | не требуется: бандл ставится на каждую ноду отдельно; источник обновлений — общий HTTP(S)-каталог |
+| Общее хранилище | один путь к артефактам на обеих нодах (позже S3) |
 | Power fence | IPMI/Proxmox у заказчика; без него split-brain не закрыт. Softdog — локальный watchdog, не замена fence (см. §7) |
 | NLB/DNS | web-вход — NLB или прокси с двумя upstream; UDP-путь до data VIP — port mapping, port forward или nftables заказчика. Портал этот путь не проверяет |
 
@@ -150,6 +150,7 @@ PORTAL_SECRET_KEY_FILE=/etc/portalawg3/secret.key
 PORTAL_SPA_DIR=/opt/portalawg3/frontend
 
 PORTAL_HA_ENABLED=true
+PORTAL_WEB_INGRESS=vip
 PORTAL_NODE_ID=node-a
 PORTAL_HA_PEERS=node-b
 PORTAL_HA_LEASE_TTL=30s
@@ -160,16 +161,35 @@ PORTAL_HA_AGENT_SOCKET=/run/portalawg3/agent.sock
 PORTAL_HA_HEALTH_DIR=/run/portalawg3/health
 PORTAL_HA_VIP_WEB=192.0.2.10
 PORTAL_HA_VIP_DATA=198.51.100.10
-PORTAL_SCHEMA_MAX=28
+PORTAL_SCHEMA_MAX=31
 PORTAL_UPDATE_URL=
 ```
 
 На ноде B меняются `PORTAL_HTTP_ADDR`, `PORTAL_NODE_ID=node-b` и
-`PORTAL_HA_PEERS=node-a`. Остальное совпадает. `PORTAL_HA_VIP_WEB` и
-`PORTAL_HA_VIP_DATA` — внутренние VIP; путь до них обеспечивает заказчик.
+`PORTAL_HA_PEERS=node-a`. Остальное совпадает. `PORTAL_HA_VIP_DATA` — внутренний
+VIP data plane; путь до него обеспечивает заказчик.
 `PORTAL_HA_STATUS_STALE_AFTER` — возраст опубликованного runtime, после
 которого другие ноды показывают `stale`; значение должно быть больше
 `PORTAL_HA_RENEW_INTERVAL`.
+
+### Режимы web-входа
+
+`PORTAL_WEB_INGRESS` выбирает, как клиенты входят в панель:
+
+| Режим | Требования | Поведение |
+| --- | --- | --- |
+| `vip` (по умолчанию) | `PORTAL_HA_VIP_WEB` обязателен | VIP двигает keepalived, портал показывает адрес на экране «Кластер» |
+| `nlb` | web VIP не нужен; если задан — это адрес NLB | внешний балансировщик ходит на адреса нод, портал показывает режим и адрес входа |
+| `cloudflared` | `PORTAL_HTTP_ADDR` только loopback; web VIP пуст | панель слушает loopback, наружу выходит только коннектор туннеля |
+| `loopback` | `PORTAL_HTTP_ADDR` только loopback; web VIP пуст | панель слушает loopback, внешнего входа нет |
+
+Без переменной действует `vip`: установка 1.2.0 продолжает работать без
+изменений. В `cloudflared` и `loopback` портал не стартует с `0.0.0.0` или
+адресом ноды в `PORTAL_HTTP_ADDR` — это validation error, а не предупреждение.
+Для `cloudflared` добавьте loopback коннектора в `PORTAL_TRUSTED_PROXIES`
+(например `127.0.0.1/32`), иначе в аудите останется адрес коннектора, а не
+клиента. `PORTAL_PUBLIC_URL` задаёт адрес, который открывают пользователи, и
+работает во всех режимах.
 
 `approver.env` получает те же `PORTAL_DB_DSN_FILE`, токен бота, публичный URL,
 `PORTAL_HA_ENABLED=true`, `PORTAL_NODE_ID` (свой на каждой ноде),
@@ -239,14 +259,19 @@ sudo keepalived -t -f /etc/keepalived/keepalived.conf
 `router_id` другой, `unicast_src_ip` — адрес ноды B, `unicast_peer` — адрес
 ноды A; VIP-адреса те же.
 
+Правило 1.4.0: один `vrrp_instance` на адрес, `virtual_router_id` уникален в
+L2-сегменте, `virtual_ipaddress` — на uplink группы. Если один адрес обслуживают
+несколько интерфейсов, у них всё равно один инстанс и один lease-маркер. Держите
+таблицу `VIP → VRID → instance`; `make test-ha-templates` проверяет, что в
+примере нет двух инстансов с одним VRID или одним адресом.
+
 ```bash
 sudo systemctl enable --now keepalived
 ip -brief address show
 ```
 
 На MASTER видны VIP; на BACKUP их нет. `notify_fifo` создаёт keepalived;
-каталог `/run/portalawg3/keepalived` должен существовать до старта (его
-создаёт юнит агента, но при ручном запуске проверьте).
+каталог `/run/portalawg3/keepalived` должен существовать до старта (егосоздаёт юнит агента, но при ручном запуске проверьте).
 
 Шаблон содержит один `vrrp_instance` на интерфейс/data-VIP. Lease-скрипт не
 имеет `weight`: с нулевым весом keepalived уходит в FAULT после `fall` отказов,
@@ -254,13 +279,14 @@ ip -brief address show
 адрес не появляется на ноде без подтверждённого lease. `dataplane-<vip>.ok` —
 только подсказка приоритета (`weight 10`); он не заменяет lease.
 
-**Web-вход и data-VIP — разные пути.** Production web — NLB: один URL/vhost,
-TLS на NLB, два upstream на ноды `:8080`, параллельные HTTP-запросы. VIP-web
-для этой схемы не нужен; `PORTAL_HA_VIP_WEB` остаётся обязательным значением
-конфигурации и показывается на экране «Кластер» как ожидаемый адрес web-входа
-(например, внутренний адрес NLB). Если установка использует keepalived-адрес
-для web, это отдельный `vrrp_instance` вне lease-правила. UDP пиров идёт только
-на data VIP: NLB port mapping, router port forward или Proxmox nftables — это
+**Web-вход и data-VIP — разные пути.** Режим выбирает `PORTAL_WEB_INGRESS`.
+Production web обычно `nlb`: один URL/vhost, TLS на NLB, два upstream на ноды
+`:8080`, параллельные HTTP-запросы. Web VIP для этой схемы не нужен; если
+`PORTAL_HA_VIP_WEB` задан, это ожидаемый адрес входа (например, внутренний
+адрес NLB), и экран «Кластер» подписывает его как адрес NLB, а не как VIP.
+Если установка использует keepalived-адрес для web, это режим `vip` с
+отдельным `vrrp_instance` вне lease-правила. UDP пиров идёт только на data
+VIP: NLB port mapping, router port forward или Proxmox nftables — это
 транспорт/NAT, не web-LB.
 
 Для второго интерфейса добавьте второй `vrrp_instance` с его собственным
@@ -272,16 +298,24 @@ TLS на NLB, два upstream на ноды `:8080`, параллельные HT
 (автоматически в disaster или через Web UI: update/reboot/drain/failover);
 внешнего control-плана для VIP нет.
 
+Группа размещения (1.4.0) держит набор интерфейсов на одной ноде, не создавая
+общего адреса. Если интерфейс входит одновременно в группу data VIP и в группу
+размещения, пересечение разрешено: ноды объединяют обе группы в один lease-unit,
+и всех их членов обслуживает одна нода, включая интерфейсы, которых нет в
+текущем диалоге. Панель предупреждает об этом в обоих диалогах до preflight и
+submit; запрета на пересечение нет, но состав стоит выбирать с учётом
+объединения.
+
 ### Fence и softdog
 
 `softdog` — локальный watchdog: перезагружает зависшую ноду, если ядро перестало
 отвечать. Он не заменяет power fence и не закрывает network partition: при
 разрыве сети обе ноды живы, и softdog не срабатывает.
 
-Рекомендация: softdog + lease/FAULT как дополнительный слой, power fence
-(IPMI/Proxmox) — для строгого split-brain. Решение о включении принимает
-администратор. Пока power fence нет, на время partition возможны два data
-plane; lease снижает риск, но не устраняет.
+Рекомендация (решение владельца не принято): softdog + lease/FAULT как
+дополнительный слой, power fence (IPMI/Proxmox) — для строгого split-brain.
+Пока power fence нет, на время partition возможны два data plane; lease снижает
+риск, но не устраняет.
 
 ## 8. Angie
 
@@ -405,7 +439,7 @@ standby. `GET /cluster` показывает VIP, роли и операции.
 | `readyz` 503 после drain | нода в `draining` | `POST .../undrain` |
 | `undrain` завершился `failed 5 % node_offline` | гонка undrain с heartbeat: sweep увидел ноду не в `online` | повторить undrain через 20–60 с. Перезапуск `portalawg3` не помогает: процесс сохраняет операторский `draining` при старте. SQL — не штатный путь |
 | Статус `stale`, `running=false` | владелец не публикует runtime: агент остановлен, строки нет или чужой epoch | проверить агент и lease владельца, `PORTAL_HA_STATUS_STALE_AFTER`; см. [HA-RUNBOOK.md](HA-RUNBOOK.md) |
-| `sendmmsg: operation not permitted` на владельце | окно активации: VIP поднялся раньше DNAT-шима и демона, пакет клиента создал conntrack без DNAT, ответ после SNAT упал на `__nf_conntrack_confirm` clash. В 1.2.0 закрыто сбросом conntrack при активации и установкой шима до демонов | если повторилось, проверить `nft list table inet awgportal_shim` и `conntrack -L`; воспроизводить только с живым клиентом |
+| `sendmmsg: operation not permitted` на владельце | гонка активации: reservation-маркер поднимает VIP раньше DNAT-шима и демона, пакет клиента создаёт conntrack без DNAT, ответ после SNAT падает на `__nf_conntrack_confirm` clash. Закрыто в 1.2.0 и подтверждено живым клиентом во время failover: агент ставит шим до старта демонов и снимает conntrack-записи окна активации | проверить `nft list table inet awgportal_shim`, `conntrack -L` и строку агента `conntrack entries of the activation window were removed` |
 | Обновление не идёт | нода владелец, лидер approver или единственная онлайн | выбрать standby, см. [HA-UPGRADE.md](HA-UPGRADE.md) |
 
 ## 14. Безопасность
@@ -423,6 +457,6 @@ standby. `GET /cluster` показывает VIP, роли и операции.
   `UMask=0077`.
 - Сокет агента — `0600`, uid портала проверяется через `SO_PEERCRED`.
 - Публичный ключ релиза (`release-key.asc`) лежит на ноде, приватный ключ
-  подписи хранится только у держателя ключа.
+  подписи — только у владельца релиза.
 - Документация и шаблоны используют documentation-диапазоны адресов; реальные
   адреса и пароли в репозиторий не попадают.

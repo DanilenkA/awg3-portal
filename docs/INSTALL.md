@@ -40,7 +40,7 @@ keepalived, VIP и HA-inventory. Две ноды ставятся из отде�
 | SQL-миграции | внутри бинаря портала, применяются через `PORTAL_DB_MIGRATE_ON_START` |
 | `portal-agent`, keepalived, Angie-шаблоны, HA-inventory | HA-бандл `portalawg3-<версия>-ha-bundle.tar.gz` и [HA-INSTALL.md](HA-INSTALL.md) |
 | Прокси, сертификат, IdP, PostgreSQL | инфраструктура администратора |
-| Docker-образ | `make docker-build` из исходного архива релиза |
+| Docker-образ | `make docker-build` из репозитория |
 
 ## Требования
 
@@ -97,8 +97,8 @@ sudo systemctl restart portalawg3
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.2.0-bundle.tar.gz
-cd portalawg3-v1.2.0
+tar -xzf portalawg3-v1.4.0-bundle.tar.gz
+cd portalawg3-v1.4.0
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -250,9 +250,10 @@ HA (значения нужны только при `PORTAL_HA_ENABLED=true`; в
 | `PORTAL_HA_RENEW_INTERVAL` | `10s` | период продления, короче TTL |
 | `PORTAL_HA_STATUS_STALE_AFTER` | `30s` | возраст опубликованного runtime, после которого статус становится `stale`; больше `PORTAL_HA_RENEW_INTERVAL` |
 | `PORTAL_HA_DRAIN_DELAY` | `15s` | задержка draining |
-| `PORTAL_SCHEMA_MAX` | максимум бинаря (`28`) | потолок схемы, не выше встроенного в бинарь |
+| `PORTAL_SCHEMA_MAX` | максимум бинаря (`31`) | потолок схемы, не выше встроенного в бинарь |
 | `PORTAL_HA_AGENT_SOCKET` | `/run/portalawg3/agent.sock` | сокет `portal-agent`; проверяется на старте |
-| `PORTAL_HA_VIP_WEB` | нет | внутренний адрес web-входа (NLB/vhost); портал его не программирует |
+| `PORTAL_WEB_INGRESS` | `vip` | как клиенты входят в панель: `vip`, `nlb`, `cloudflared` или `loopback` |
+| `PORTAL_HA_VIP_WEB` | нет | адрес web-входа: обязателен в `vip`, необязательная подсказка (адрес NLB) в `nlb`, должен быть пуст в `cloudflared`/`loopback`; портал его не программирует |
 | `PORTAL_HA_VIP_DATA` | нет | внутренний VIP data plane |
 
 Для production HA PostgreSQL обязателен: Patroni + etcd + HAProxy writer (или
@@ -410,7 +411,7 @@ Telegram:
 
 ## Шаг 6. Миграции
 
-Схема поднимается до версии 28. Бандл не содержит SQL-файлов: их применяет
+Схема поднимается до версии 31. Бандл не содержит SQL-файлов: их применяет
 сам портал.
 
 ```bash
@@ -423,7 +424,7 @@ DSN="$(sudo cat /etc/portalawg3/db.dsn)"
 
 После первого успешного старта верните `false`: обновления применяют миграции
 отдельным шагом ([UPGRADE.md](UPGRADE.md)). Если нужен ручной контроль,
-миграции применяет `goose` из исходного архива релиза:
+миграции применяет `goose` из репозитория:
 
 ```bash
 goose -dir migrations postgres "$DSN" status
@@ -436,17 +437,23 @@ goose -dir migrations postgres "$DSN" up
 psql "$DSN" -Atc "select max(version_id) from goose_db_version"
 ```
 
-Ожидается `28`.
+Ожидается `31`.
+
+Группы Data VIP и группы размещения (1.4.0) создаются в панели, без переменных
+окружения. Пересечение этих групп разрешено: обе группы объединяются в один
+lease-unit, и все их интерфейсы обслуживает одна нода. Диалоги показывают
+предупреждение об объединении до preflight и submit; запрета нет, но состав
+выбирается с учётом объединения.
 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.2.0
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.2.0/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.2.0/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.2.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.4.0
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.4.0/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.4.0/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -472,7 +479,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.2.0
+cd /tmp/portalawg3-v1.4.0
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
@@ -499,9 +506,20 @@ HTML-ответ получает `Content-Security-Policy` панели: `script
 прошёл бы через `script-src 'self'`.
 
 Пустой `PORTAL_SPA_DIR` оставляет портал в режиме только-API: статику тогда
-раздаёт прокси администратора по конфигурации из шага 10. Собранный SPA уже
-лежит в бандле; собирать его из исходников нужно только при работе с исходным
-архивом релиза (Node.js 24 или новее).
+раздаёт прокси администратора по конфигурации из шага 10.
+
+Сборка из исходников нужна только при работе с веткой:
+
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+Сборке нужен Node.js 24 или новее (`frontend/package.json`, поле `node`).
+Сборка по умолчанию ходит в API на том же origin. `VITE_API_BASE_URL` нужен
+только для раздельного размещения UI и API, а с ним ломается same-origin
+политика cookie.
 
 ## Шаг 9. Первый запуск
 
@@ -513,7 +531,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
 `/healthz` отвечает 200, пока жив процесс. `/readyz` отвечает 200, когда
-PostgreSQL доступен и схема в диапазоне бинаря (1.2.0 — 28); иначе 503 с кодом
+PostgreSQL доступен и схема не ниже 31; иначе 503 с кодом
 `service.unavailable`. Причина отказа пишется в журнал строкой
 `readiness check failed` с префиксом `database:` или `schema:`.
 
@@ -654,7 +672,7 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | --- | --- | --- |
 | Версия | `curl -sS http://127.0.0.1:8080/healthz` | 200, версия и коммит в теле |
 | Готовность | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz` | 200 |
-| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 28 |
+| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 19 |
 | Внешний вход | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/healthz` | 200 |
 | Mini App | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/tma` | 200 `text/html` |
 | Экран по прямому адресу | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Accept: text/html' https://vpn.example.com/login` | 200 `text/html` |

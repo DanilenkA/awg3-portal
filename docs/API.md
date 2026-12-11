@@ -1,4 +1,4 @@
-# API: обзор контракта 0.33.0
+# API: обзор контракта 0.38.0
 
 Полное описание схем, полей и кодов ответов — в `api/openapi.yaml` исходного
 репозитория. Этот документ объясняет правила, которые действуют на всех
@@ -204,7 +204,7 @@ middleware не держит в памяти загрузку базы. Если
 | Метод | Путь | Роли | Что делает |
 | --- | --- | --- | --- |
 | GET | `/healthz` | публичный | процесс жив, база не проверяется |
-| GET | `/readyz` | публичный | PostgreSQL и схема в диапазоне бинаря (1.2.0 — 28); иначе 503 |
+| GET | `/readyz` | публичный | PostgreSQL и схема не ниже 19; иначе 503 |
 
 `/readyz` отвечает телом `{"status":"ready","checks":{"db":"ok"}}` или ошибкой
 `service.unavailable`. Причина отказа пишется в лог строкой
@@ -276,18 +276,18 @@ IPv4 или IPv6 без схемы, пути и порта. Пустое зна�
 Поле `dns` принимает до 8 адресов IPv4/IPv6; смена только `dns` тоже не
 перезапускает интерфейс.
 
-`vipAddress` — личный data VIP интерфейса: один IPv4-адрес без маски и порта.
-Пустое значение означает общий `PORTAL_HA_VIP_DATA` узла. Effective-адрес
-(личный или общий default) уникален среди интерфейсов: личный адрес не может
-совпасть с effective-адресом другого интерфейса, а интерфейс без личного
-адреса не создаётся и не очищается, если default уже закреплён за другим
-интерфейсом (409 `interface.vip_address_conflict`). Несколько интерфейсов без
-`vipAddress` делят один default: это унаследованный режим одного data VIP, для
-второго интерфейса задайте личный адрес. Пересечение с tunnel-подсетями — 422
-`validation.failed`. IPv6 data VIP пока не поддерживается агентом. В HA-режиме
-адрес дублируется в `interface_leases.vip_address` и попадает в
-`ClusterLease.vipAddress`; смена только VIP не перезапускает демон, но снимает
-старый lease-маркер.
+`vipAddress` — shortcut адреса группы data VIP: один IPv4-адрес без маски и
+порта. Пустое значение означает общий `PORTAL_HA_VIP_DATA` узла. Если адрес уже
+принадлежит группе, интерфейс входит в неё (проверяются права на всех членов);
+новый адрес создаёт группу из одного интерфейса с пустым uplink, который
+добирается из наблюдения агента. Адрес группы не может совпадать с default
+узла (409 `data_vip.address_reserved`), пересекать tunnel-подсети членов
+(409 `data_vip.tunnel_overlap`) или принадлежать другой группе
+(409 `data_vip.address_conflict`). `vipGroupId` — явная форма того же выбора:
+оба поля допустимы только когда называют одну группу. IPv6 data VIP пока не
+поддерживается агентом. В HA-режиме адрес дублируется в
+`interface_leases.vip_address` и попадает в `ClusterLease.vipAddress`; смена
+только VIP не перезапускает демон. Формат и правила групп — ниже.
 
 `cluster` — HA-размещение и runtime, который опубликовал владелец лизы:
 `ownerNodeId`, `backupNodeId`, `leaseState`, `epoch`, `vipAddress`,
@@ -329,6 +329,56 @@ IPv4 или IPv6 без схемы, пути и порта. Пустое зна�
 | `import.owner_unknown` | аккаунт владельца не найден или отключён; поле не применено |
 | `import.metadata_invalid` | значение манифеста не прошло проверку |
 | `import.metadata_unsupported` | поле манифеста не хранится (`notes`) |
+
+### Группы data VIP
+
+| Метод | Путь | Роли | Что делает |
+| --- | --- | --- | --- |
+| GET | `/data-vips` | admin; operator — группы, всеми членами которых владеет | список групп с составом и состоянием |
+| POST | `/data-vips` | admin | создать группу: `{address, uplink, note?, interfaceIds[]}` |
+| POST | `/data-vips/preflight` | admin | read-only проверка плана или существующей группы |
+| GET | `/data-vips/{id}` | как список | одна группа |
+| PATCH | `/data-vips/{id}` | admin | только `note`; `address`/`uplink` — 409 `data_vip.address_immutable` |
+| DELETE | `/data-vips/{id}` | admin | распустить: члены возвращаются на default |
+| PUT | `/data-vips/{id}/members` | admin или владелец всех членов до и после | заменить состав, минимум один член |
+| POST | `/data-vips/{id}/collapse` | admin | оставить адрес на одном интерфейсе (подготовка отката) |
+| POST | `/data-vips/{id}/failover` | admin | переезд группы; член группы >1 перенаправляет сюда же `/interfaces/{id}/failover` |
+| POST | `/data-vips/{id}/retry` | admin | сбросить degraded и разрешить новую попытку |
+
+Состояние группы: `healthy` (все члены active у одного узла), `activating`
+(lease взят, адрес поднимается), `degraded` (член не активировался, адрес
+снят), `split` (члены у разных узлов), `incomplete` (член выключен или desired
+down), `standby` (владельца нет), `single` (HA выключен). Ошибки:
+`data_vip.not_found`, `data_vip.address_conflict`, `data_vip.address_reserved`,
+`data_vip.tunnel_overlap`, `data_vip.uplink_required`,
+`data_vip.uplink_mismatch`, `data_vip.address_immutable`,
+`data_vip.members_required`, `data_vip.members_split_owner`,
+`data_vip.member_foreign_group`, `data_vip.group_incomplete`,
+`data_vip.topology_mismatch`. Адрес и uplink после создания не меняются: смена —
+новая группа и переезд членов.
+
+### Группы размещения
+
+| Метод | Путь | Роли | Что делает |
+| --- | --- | --- | --- |
+| GET | `/placement-groups` | admin; operator — группы, всеми членами которых владеет | список групп с составом и состоянием |
+| POST | `/placement-groups` | admin; operator — если владеет всеми членами | создать группу: `{name, note?, interfaceIds[]}`, минимум два члена |
+| POST | `/placement-groups/preflight` | admin; operator — если владеет всеми членами | read-only проверка плана или существующей группы |
+| GET | `/placement-groups/{id}` | как список | одна группа |
+| PATCH | `/placement-groups/{id}` | admin; operator — если владеет всеми членами | название и заметка |
+| DELETE | `/placement-groups/{id}` | admin; operator — если владеет всеми членами | распустить: lease и адреса членов не меняются |
+| PUT | `/placement-groups/{id}/members` | admin или владелец всех членов до и после | заменить состав, минимум два члена |
+| POST | `/placement-groups/{id}/failover` | admin или владелец всех членов | переезд группы; член группы >1 перенаправляет сюда же `/interfaces/{id}/failover` |
+
+Состояние группы: `healthy` (все члены active у одного узла), `activating`
+(набор взят, адреса поднимаются), `degraded` (член не активировался),
+`incomplete` (члены у разных узлов, член без владельца рядом с занятым или член
+выключен/desired down: адреса всей группы не поднимаются), `standby`
+(владельца нет), `single` (HA выключен). Ошибки: `placement_group.not_found`,
+`placement_group.name_conflict`, `placement_group.member_foreign_group`,
+`placement_group.member_not_owned`, `placement_group.operation_busy`,
+`placement_group.incomplete`. Группа не создаёт общий адрес: члены сохраняют
+свои data VIP, ограничение — только совместный lease.
 
 ### Пиры
 
