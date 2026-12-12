@@ -32,7 +32,13 @@ journalctl -u portalawg3 -n 50 --no-pager | grep "readiness check failed"
 | `... must be mode 0600` | `chmod 0600` на файл секрета |
 | `PORTAL_SECRET_KEY: must decode to 32 bytes` | ключ должен быть base64 из 32 байт |
 | `PORTAL_AUTH_MODE=dev is allowed only on a loopback address` | слушать `127.0.0.1` или включить IdP |
-| `PORTAL_APPROVAL_MODE=telegram requires ... TOKEN` | создать файл токена |
+| `PORTAL_APPROVAL_MODE=telegram requires ... TOKEN` | создать файл токена; в режиме `web` токен не нужен |
+| `PORTAL_APPROVAL_MODE: unknown mode` | допустимы `off`, `telegram`, `web` |
+| `PORTAL_AUTH_MFA_MODE=auto requires the OIDC settings` | `auto` работает только с OIDC-провайдером |
+| `PORTAL_AUTH_MFA_MODE=auto requires ... TRUSTED_ACR or ... TRUSTED_AMR` | задать хотя бы один непустой список доверия |
+| `PORTAL_TELEGRAM_LINK_SOURCE=idp requires an enabled OIDC or LDAP provider` | включить провайдера, который отдаёт chat ID |
+| `PORTAL_TELEGRAM_LINK_SOURCE=idp requires ... OIDC_TELEGRAM_CLAIM with ... OIDC_ISSUER` | задать claim у каждого включённого OIDC-провайдера |
+| `PORTAL_TELEGRAM_LINK_SOURCE=idp requires ... LDAP_TELEGRAM_ATTRIBUTE with ... LDAP_URL` | задать атрибут при включённом LDAP |
 | `PORTAL_IDP_CAN_* require PORTAL_IDP_WRITE=true` | включить мастер-флаг или убрать флаги |
 | `PORTAL_AUTH_MODE=oidc with PORTAL_IDP_WRITE=true requires the Keycloak Admin API settings` | задать `PORTAL_KEYCLOAK_*` |
 | `PORTAL_SPA_DIR: ... no such file or directory` | указать каталог с `index.html` |
@@ -139,6 +145,17 @@ BotFather. `/mybots` → бот → Bot Settings → Configure Mini App → до
 **403 `auth.telegram_not_linked`.** `initData` верна, но чат не привязан к
 учётке. Привяжите: код из панели и `/start <код>` в чате, вход в Mini App или
 chat ID вручную в экране «Пользователи».
+
+**409 `telegram.managed_by_idp`.** Привязкой владеет каталог
+(`PORTAL_TELEGRAM_LINK_SOURCE=idp`). Панель, бот и админский эндпоинт chat не
+меняют: правьте `telegramId` в AD DS. Доступ закрывается отключением учётки в
+панели.
+
+**Telegram пропал у человека в режиме `idp`.** Проверьте по порядку: атрибут
+`telegramId` заполнен и положителен; claim приходит в ID token (маппер клиента
+и федерация LDAP); в аудите есть `telegram.link_conflict` — значит chat занят
+другой учёткой, и разбирать это нужно в AD DS. Событие `telegram.link_invalid`
+означает, что значение не разобралось как число.
 
 **409 `password_reset.telegram_required`.** У учётки нет привязанного чата.
 Используйте `mode=temporary` или сначала привяжите чат.

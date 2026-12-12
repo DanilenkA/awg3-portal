@@ -97,8 +97,8 @@ sudo systemctl restart portalawg3
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.4.0-bundle.tar.gz
-cd portalawg3-v1.4.0
+tar -xzf portalawg3-v1.5.0-bundle.tar.gz
+cd portalawg3-v1.5.0
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -172,7 +172,7 @@ sudo chmod 0600 /etc/portalawg3/secret.key /etc/portalawg3/db.dsn /etc/portalawg
 | `PORTAL_PUBLIC_URL` | `https://vpn.example.com` | внешний адрес: ссылки на конфиги и страницу сброса |
 | `PORTAL_ENDPOINT_HOST` | `vpn.example.com` | хост по умолчанию в конфигах пиров; поле «Сервер» интерфейса его переопределяет |
 | `PORTAL_AUTH_MODE` | `ldap` | `ldap`, `oidc`, `mixed`, `dev`, `disabled` |
-| `PORTAL_AUTH_MFA_MODE` | `on` | `off` только как break-glass |
+| `PORTAL_AUTH_MFA_MODE` | `on` | `auto` доверяет второму фактору OIDC, `off` только как break-glass |
 | `PORTAL_SPA_DIR` | `/opt/portalawg3/frontend` | каталог SPA; пусто — только API |
 
 ```bash
@@ -192,6 +192,7 @@ PORTAL_TELEGRAM_WEBAPP_URL=https://vpn.example.com/tma
 PORTAL_PUBLIC_URL=https://vpn.example.com
 PORTAL_APPROVAL_GRANT_TTL=30m
 PORTAL_TELEGRAM_PROFILE=/usr/local/deploy/telegram-bot.yaml
+PORTAL_TELEGRAM_LINK_SOURCE=manual
 ```
 
 `PORTAL_TELEGRAM_PROFILE` можно не задавать: approver ищет
@@ -201,7 +202,9 @@ PORTAL_TELEGRAM_PROFILE=/usr/local/deploy/telegram-bot.yaml
 
 `PORTAL_TELEGRAM_WEBAPP_URL` и `PORTAL_PUBLIC_URL` должны совпадать в обоих
 файлах. Из первого бот берёт кнопку кабинета, из второго — ссылки на панель в
-сообщениях.
+сообщениях. `PORTAL_TELEGRAM_LINK_SOURCE` в `approver.env` должен совпадать с
+`portal.env`: в режиме `idp` бот не привязывает чаты и отвечает на `/start <код>`,
+что Telegram ID назначает администратор AD DS.
 
 ### Полный справочник переменных
 
@@ -250,7 +253,7 @@ HA (значения нужны только при `PORTAL_HA_ENABLED=true`; в
 | `PORTAL_HA_RENEW_INTERVAL` | `10s` | период продления, короче TTL |
 | `PORTAL_HA_STATUS_STALE_AFTER` | `30s` | возраст опубликованного runtime, после которого статус становится `stale`; больше `PORTAL_HA_RENEW_INTERVAL` |
 | `PORTAL_HA_DRAIN_DELAY` | `15s` | задержка draining |
-| `PORTAL_SCHEMA_MAX` | максимум бинаря (`31`) | потолок схемы, не выше встроенного в бинарь |
+| `PORTAL_SCHEMA_MAX` | максимум бинаря (`32`) | потолок схемы, не выше встроенного в бинарь |
 | `PORTAL_HA_AGENT_SOCKET` | `/run/portalawg3/agent.sock` | сокет `portal-agent`; проверяется на старте |
 | `PORTAL_WEB_INGRESS` | `vip` | как клиенты входят в панель: `vip`, `nlb`, `cloudflared` или `loopback` |
 | `PORTAL_HA_VIP_WEB` | нет | адрес web-входа: обязателен в `vip`, необязательная подсказка (адрес NLB) в `nlb`, должен быть пуст в `cloudflared`/`loopback`; портал его не программирует |
@@ -317,15 +320,21 @@ AmneziaWG:
 | `PORTAL_AUTH_SECURE_COOKIES` | `true` | флаг `Secure` на cookie |
 | `PORTAL_AUTH_REDIRECT_URL` | `/` | куда вернуть браузер после OIDC |
 | `PORTAL_AUTH_COOKIE_NAME` | `portalawg3_session` | имя cookie сессии |
-| `PORTAL_AUTH_MFA_MODE` | `on` | `on` или `off`; `off` снимает второй фактор со всех |
+| `PORTAL_AUTH_MFA_MODE` | `on` | `on`, `auto` или `off`; `auto` доверяет второму фактору OIDC по claim, `off` снимает второй фактор со всех |
 | `PORTAL_PUBLIC_URL` | пусто | внешний HTTPS-адрес: подписанные ссылки и страница сброса |
-| `PORTAL_APPROVAL_MODE` | `off` | `off` или `telegram` |
+| `PORTAL_APPROVAL_MODE` | `off` | `off`, `telegram` или `web`; `web` подтверждает в панели без бота и без привязки Telegram |
 | `PORTAL_APPROVAL_REQUEST_TTL` | `5m` | время жизни запроса подтверждения |
 | `PORTAL_APPROVAL_GRANT_TTL` | `30m` | скользящее окно аренды после последнего handshake пира |
 | `PORTAL_APPROVAL_POLL_INTERVAL` | `10s` | период прохода подтверждений: аренда, закрытие запросов, новые запросы по handshake |
 | `PORTAL_ROTATION_REQUEST_TTL` | `5m` | время жизни запроса ротации ключей |
 | `PORTAL_ROTATION_RATE_PER_HOUR` | `5` | предел ротаций на пир в час |
 | `PORTAL_IDP_ACCOUNT_URL` | пусто | страница смены пароля у OIDC-провайдера |
+| `PORTAL_OIDC_TRUSTED_ACR` | пусто | значения `acr`, доказывающие второй фактор; только для `PORTAL_AUTH_MFA_MODE=auto` |
+| `PORTAL_OIDC_TRUSTED_AMR` | пусто | значения `amr` через запятую; только для `PORTAL_AUTH_MFA_MODE=auto` |
+
+`auto` требует OIDC-провайдера и хотя бы один непустой список доверия, иначе
+портал не стартует. Подробности сравнения claim и fail-closed — в
+[IDP.md](IDP.md), раздел «Второй фактор у провайдера».
 
 Запись в IdP:
 
@@ -360,6 +369,7 @@ LDAP:
 | `PORTAL_LDAP_OPERATOR_SUBJECTS` | пусто | то же для `operator` |
 | `PORTAL_LDAP_START_TLS` | `false` | StartTLS на `ldap://` |
 | `PORTAL_LDAP_ALLOW_PLAINTEXT` | `false` | разрешить открытый LDAP |
+| `PORTAL_LDAP_TELEGRAM_ATTRIBUTE` | пусто | атрибут chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp`; для AD DS — `telegramId` |
 
 OIDC:
 
@@ -376,6 +386,7 @@ OIDC:
 | `PORTAL_OIDC_ADMIN_SUBJECTS` | пусто | `sub`-исключения для `admin` |
 | `PORTAL_OIDC_OPERATOR_SUBJECTS` | пусто | `sub`-исключения для `operator` |
 | `PORTAL_OIDC_INSECURE_HTTP` | `false` | разрешить issuer по `http` |
+| `PORTAL_OIDC_TELEGRAM_CLAIM` | — | claim с chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp`; имя должно совпадать с маппером IdP, поэтому задавайте его явно |
 
 Keycloak Admin API:
 
@@ -395,6 +406,7 @@ Telegram:
 | `PORTAL_TELEGRAM_WEBAPP_URL` | пусто | адрес Mini App, только абсолютный `https://`; читает approver |
 | `PORTAL_TELEGRAM_API_URL` | `https://api.telegram.org` | адрес Bot API; читают portal и approver |
 | `PORTAL_TELEGRAM_PROFILE` | поиск рядом с бинарём | путь к `telegram-bot.yaml` |
+| `PORTAL_TELEGRAM_LINK_SOURCE` | `manual` | кто владеет привязкой чата: `manual` (панель и бот) или `idp` (каталог, только чтение; ручные пути отвечают 409 `telegram.managed_by_idp`) |
 
 Почта (зарезервировано, доставки нет):
 
@@ -448,12 +460,12 @@ lease-unit, и все их интерфейсы обслуживает одна 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.4.0
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.4.0/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.4.0/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.4.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.5.0
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.5.0/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.5.0/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -479,7 +491,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.4.0
+cd /tmp/portalawg3-v1.5.0
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
@@ -531,7 +543,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
 `/healthz` отвечает 200, пока жив процесс. `/readyz` отвечает 200, когда
-PostgreSQL доступен и схема не ниже 31; иначе 503 с кодом
+PostgreSQL доступен и схема не ниже 32; иначе 503 с кодом
 `service.unavailable`. Причина отказа пишется в журнал строкой
 `readiness check failed` с префиксом `database:` или `schema:`.
 
@@ -650,6 +662,13 @@ sudo journalctl -u portalawg3-approver -n 50 --no-pager
 привязан чат Telegram, коды восстановления приходят в чат; иначе показываются
 один раз в панели.
 
+С `PORTAL_TELEGRAM_LINK_SOURCE=idp` чат назначает каталог: привязка появляется
+при первом входе через IdP из атрибута `telegramId`, кнопки привязки и
+отвязки в панели скрыты, админские кнопки отвечают 409 `telegram.managed_by_idp`.
+Старт с этим режимом один раз удаляет ручные привязки (аудит
+`telegram.link_cleared`, причина `idp_mode_enabled`). Подробности, включая
+конфликт chat между учётками, — в [IDP.md](IDP.md).
+
 Первый администратор появляется при первом входе: аккаунт, чья группа указана в
 `PORTAL_LDAP_ADMIN_GROUPS` (или в OIDC-группах администратора), получает роль
 `admin`. Без такой группы администратора не будет, и раздавать роли станет
@@ -664,7 +683,8 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 
 `mfa disable` снимает второй фактор с аккаунта, `mfa unlock` снимает блокировку
 после четырёх неверных кодов. Второй способ входа при потере всех факторов —
-`PORTAL_AUTH_MFA_MODE=off` и рестарт портала.
+`PORTAL_AUTH_MFA_MODE=off` и рестарт портала. `auto` для этого не подходит: он
+снимает локальный фактор только у OIDC-входов с доверенным claim.
 
 ## Проверка после установки
 

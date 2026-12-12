@@ -1,4 +1,4 @@
-# API: обзор контракта 0.38.0
+# API: обзор контракта 0.39.0
 
 Полное описание схем, полей и кодов ответов — в `api/openapi.yaml` исходного
 репозитория. Этот документ объясняет правила, которые действуют на всех
@@ -116,6 +116,15 @@ cookie со `state` и PKCE verifier. Браузер уходит на пров�
 `import_v2.*`, `setup.*`, `validation.failed`, `service.unavailable`,
 `internal.error`. Полный список — в `api/openapi.yaml` в описаниях операций.
 
+Коды, на которые смотрит клиент:
+
+| Код | HTTP | Смысл |
+| --- | --- | --- |
+| `telegram.already_linked` | 409 | чат уже привязан к другой учётке |
+| `telegram.not_linked` | 404 | привязки нет |
+| `telegram.managed_by_idp` | 409 | привязкой владеет каталог (`PORTAL_TELEGRAM_LINK_SOURCE=idp`); ручные пути, включая админские, запрещены |
+| `approval.not_required` | 409 | подтверждение отключено (`PORTAL_APPROVAL_MODE=off`) или пир его не требует |
+
 ## Пределы
 
 | Что | Значение |
@@ -229,7 +238,11 @@ middleware не держит в памяти загрузку базы. Если
 | POST | `/auth/mfa/recovery/regenerate` | любая |
 
 `GET /auth/me` возвращает пользователя, роль, срок сессии, состояние привязки
-чата, `csrfToken` и флаг `setupRequired` для пустого портала.
+чата, `csrfToken` и флаг `setupRequired` для пустого портала. Поле
+`telegram.managedBy` (`manual` или `idp`) говорит, кто владеет привязкой: при
+`idp` клиент скрывает кнопки привязки и отвязки, а ручные запросы получают 409
+`telegram.managed_by_idp`. Admin-список отдаёт `telegramLinkSource`
+(`none`/`manual`/`idp`).
 
 ### Интерфейсы
 
@@ -438,8 +451,10 @@ down), `standby` (владельца нет), `single` (HA выключен). О
 | POST | `/peers/{id}/approval/request` | admin, владелец |
 | POST | `/peers/{id}/approval` | admin, владелец |
 
-`GET /telegram/status` отвечает `available` и причиной `not_configured` или
-`heartbeat_stale`. Устаревший heartbeat — состояние экрана, а не отказ:
+`GET /telegram/status` отвечает `available` и причиной `not_configured`,
+`heartbeat_stale` или `web`. `reason=web` — состояние режима
+(`PORTAL_APPROVAL_MODE=web`), а не отказ: доставки в чат в нём нет, решение
+принимается в панели. Устаревший heartbeat — состояние экрана, а не отказ:
 `POST /peers/{id}/approval/request` создаёт и сохраняет запрос, и approver
 отправит его, когда поднимется. Отказ 503 `telegram.unavailable` остаётся только
 для владельца без привязанного чата. Решение через API применяется и без

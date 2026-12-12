@@ -34,6 +34,18 @@ PORTAL_TELEGRAM_BOT_TOKEN_FILE=/etc/portalawg3/telegram.token
 | --- | --- |
 | `off` | новый пир применяется без подтверждения; бот не нужен |
 | `telegram` | новый пир ждёт подтверждения владельца в чате; без токена портал не стартует |
+| `web` | новый пир ждёт подтверждения, но всё происходит в панели: запрос и решение доступны владельцу и admin, сообщения в чат нет, токен и привязка Telegram не нужны |
+
+В режиме `web` аренда подтверждения, истечение запроса, часовой лимит и
+`approval.expired` работают так же, как в `telegram`. Разница одна: запрос не
+открывается по handshake и не ставится в очередь бота — его создаёт кнопка
+«Запросить подтверждение» в панели, а admin может решить пир и без запроса.
+Mini App в этом режиме работает только при отдельно настроенном боте и
+привязанном чате.
+
+`GET /telegram/status` в `web` отвечает `available=false` с `reason=web`: это
+состояние режима, а не отказ, и панель показывает его нейтрально. В `off`
+approval-эндпоинты отвечают 409 `approval.not_required`.
 
 Переключение на `telegram` делайте после того, как файл токена существует:
 проверка конфигурации идёт на старте и падает с
@@ -142,7 +154,14 @@ approver забирает её, отправляет и записывает р�
 
 ## Привязка чата
 
-Три пути:
+Владелец привязки задаётся `PORTAL_TELEGRAM_LINK_SOURCE`. По умолчанию
+(`manual`) работают все три пути ниже. В режиме `idp` писатель один — каталог:
+chat ID приходит claim'ом `telegramId` или атрибутом
+`PORTAL_LDAP_TELEGRAM_ATTRIBUTE` на каждом входе, а привязка, отвязка и правка
+chat ID отвечают 409 `telegram.managed_by_idp`, включая админский эндпоинт и
+`/start <код>`. Подробности и порядок перехода — в [IDP.md](IDP.md).
+
+Три ручных пути:
 
 1. В панели: «Привязать Telegram» выдаёт одноразовый код на 10 минут; в чат
    отправляется `/start <код>`.
@@ -192,7 +211,7 @@ Mini App открывается по `/tma`. Вход по `initData` без п�
 | `PORTAL_TELEGRAM_WEBAPP_URL` | approver | адрес Mini App, абсолютный `https://` |
 | `PORTAL_TELEGRAM_API_URL` | portal, approver | адрес Bot API, по умолчанию `https://api.telegram.org` |
 | `PORTAL_TELEGRAM_PROFILE` | approver | путь к профилю |
-| `PORTAL_APPROVAL_MODE` | portal | `off` или `telegram` |
+| `PORTAL_APPROVAL_MODE` | portal | `off`, `telegram` или `web` |
 | `PORTAL_APPROVAL_REQUEST_TTL` | portal | время жизни запроса, 5 минут |
 | `PORTAL_APPROVAL_GRANT_TTL` | portal, approver | скользящее окно аренды после последнего handshake, 30 минут |
 | `PORTAL_APPROVAL_POLL_INTERVAL` | portal | период прохода подтверждений: аренда, закрытие запросов, новые запросы по handshake, 10 секунд |

@@ -11,7 +11,7 @@
 | [CLIENTS.md](CLIENTS.md) | пользователь и администратор | клиенты WireGuard и AmneziaWG, `.conf`, QR, Amnezia JSON |
 | [IDP.md](IDP.md) | администратор IdP | LDAP, AD DS, Keycloak, роли, запись в каталог |
 | [TELEGRAM.md](TELEGRAM.md) | администратор | токен бота, профиль, Mini App, доставка |
-| [API.md](API.md) | интегратор, разработчик | контракт 0.38.0: вход, ошибки, эндпоинты |
+| [API.md](API.md) | интегратор, разработчик | контракт 0.39.0: вход, ошибки, эндпоинты |
 | [SECURITY.md](SECURITY.md) | администратор безопасности | модель угроз, секреты, hardening |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | администратор сервера | что делать, если |
 | [HA-INSTALL.md](HA-INSTALL.md) | администратор сервера | установка двух нод, HA PostgreSQL, VIP |
@@ -22,7 +22,7 @@
 | [HA-ACCEPTANCE.md](HA-ACCEPTANCE.md) | администратор, приёмка | чек-лист, статус и skip-пункты |
 | [MIGRATION-V2.md](MIGRATION-V2.md) | администратор v2 | перенос данных из awg-portal 2.x |
 | [STATISTICS.md](STATISTICS.md) | администратор | периоды, агрегаты, retention |
-| [ROADMAP.md](ROADMAP.md) | владелец, архитектор | что закрыто в v1.4.0 и что осталось |
+| [ROADMAP.md](ROADMAP.md) | владелец, архитектор | что закрыто в v1.5.0 и что осталось |
 
 Порядок первого чтения: `INSTALL.md` → `IDP.md` → `TELEGRAM.md` → `ADMIN.md`.
 Остальное — по мере задач.

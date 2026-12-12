@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: portalAWG3 API
-  version: 0.38.0
+  version: 0.39.0
   description: |
     HTTP contract of the portalAWG3 control plane.
 
@@ -1706,6 +1706,12 @@ paths:
         (409), mfa.totp_replace_required (409), telegram.unavailable (503),
         mfa.recovery_delivery_failed (503), validation.failed (422).
 
+        With PORTAL_TELEGRAM_LINK_SOURCE=idp the identity provider assigns the
+        chat at every sign-in, so this operation answers 409
+        telegram.managed_by_idp for both the code and the chatId form. The
+        directory value is read again on the next sign-in and the row it clears
+        comes back from the claim or the attribute.
+
         The operation is public and resolves the account from the session
         cookie or, during enrollment, from the portalawg3_mfa cookie, exactly
         like POST /auth/mfa/totp/setup. That is what lets the telegram mode
@@ -1745,7 +1751,10 @@ paths:
       summary: Unlink Telegram
       description: |
         Removes the chat binding of the current user.
-        Errors: telegram.not_linked (404).
+        Errors: telegram.not_linked (404). With
+        PORTAL_TELEGRAM_LINK_SOURCE=idp the answer is 409 telegram.managed_by_idp:
+        the directory owns the chat and the binding returns on the next
+        sign-in.
       tags:
         - auth
       responses:
@@ -1757,6 +1766,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /auth/telegram/webapp:
@@ -2621,7 +2632,11 @@ paths:
         replaces TOTP and an explanation goes to the chat. New recovery codes
         are delivered to the chat; a delivery failure answers 503
         mfa.recovery_delivery_failed and changes nothing. The automation rule of
-        PATCH applies to the sessions and the peers.
+        PATCH applies to the sessions and the peers. With
+        PORTAL_TELEGRAM_LINK_SOURCE=idp the answer is 409 telegram.managed_by_idp:
+        the directory assigns the chat, and even an administrator cannot replace
+        it. Errors: telegram.already_linked (409), telegram.managed_by_idp (409),
+        mfa.recovery_delivery_failed (503).
       tags:
         - admin
       requestBody:
@@ -2662,6 +2677,8 @@ paths:
         reason admin. The factor mode stays as it is: an account that signs in
         through the chat notices on the next sign-in, because the binding is
         gone. The answer is 204; a missing binding is 404 telegram.not_linked.
+        With PORTAL_TELEGRAM_LINK_SOURCE=idp the answer is 409
+        telegram.managed_by_idp.
       tags:
         - admin
       responses:
@@ -2673,6 +2690,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /admin/users/{id}/mfa/disable:
@@ -6789,11 +6808,23 @@ components:
       required:
         - linked
         - available
+        - managedBy
       properties:
         linked:
           type: boolean
         available:
           type: boolean
+        managedBy:
+          type: string
+          enum:
+            - manual
+            - idp
+          description: |
+            Who owns the chat binding. manual: the panel and the bot write it.
+            idp: PORTAL_TELEGRAM_LINK_SOURCE=idp, the identity provider assigns
+            the chat at every sign-in, and every manual endpoint answers 409
+            telegram.managed_by_idp. A client hides the binding actions when the
+            value is idp.
     SessionInfo:
       type: object
       additionalProperties: false
@@ -7013,6 +7044,7 @@ components:
         - mfaMethods
         - mfaEnrolled
         - telegramLinked
+        - telegramLinkSource
         - passwordSource
         - passwordChangeable
         - idpWritable
@@ -7039,6 +7071,17 @@ components:
           type: boolean
         telegramLinked:
           type: boolean
+        telegramLinkSource:
+          type: string
+          enum:
+            - none
+            - manual
+            - idp
+          description: |
+            Who wrote the chat binding. none: the account has no chat. manual:
+            the panel or the bot bound it. idp: the identity provider assigned
+            it at the last sign-in, and the admin binding actions answer 409
+            telegram.managed_by_idp.
         lockedUntil:
           type: string
           format: date-time
