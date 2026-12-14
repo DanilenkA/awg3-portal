@@ -359,7 +359,8 @@ Client IP:
 - [ ] Recovery: старый набор отозван после regeneration, новый код работает один
       раз, lockout срабатывает после пяти ошибок.
 - [ ] Proxy/HA: spoofed headers от untrusted peer игнорируются, POST не
-      дублируется, drain не оставляет два poller, обе ноды обслуживают кабинет.
+      дублируется, rolling stop и передача lease не оставляют два poller, обе
+      ноды обслуживают кабинет.
 - [ ] Права и изоляция: admin, operator и user получают свои роли, PVE и DNS не
       получают kc2t flow, повторный playbook даёт `changed=0`.
 
@@ -367,11 +368,11 @@ Client IP:
 | --- | --- | --- |
 | отсутствует Telegram link | `kc2tTelegramId` в AD и claim в ID token; события `telegram.link_cleared`, `telegram.link_invalid`, `telegram.link_conflict` в аудите | [IDP.md](IDP.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | неверный `acr` | `acr.loa.map` клиента `portalawg3`, свежий вход или SSO, `acr` в ID token | [IDP.md](IDP.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
-| чужая тема Keycloak ломает login | в теме нет `login-kc2t-wait.ftl`; fallback называет тему и `theme-merge.sh`; влить шаблоны kc2t или переключить realm на `kc2t`/`kc2t-v2` | `docs/KEYCLOAK.md` kc2t |
-| 502/504 через Angie | upstream-адреса нод и порт, bind `KC2T_HTTP_ADDR`, firewall для Angie и источника коннектора, timeouts | `docs/REVERSE-PROXY.md` kc2t |
+| чужая тема Keycloak ломает login | в теме нет `login-kc2t-wait.ftl`; fallback называет тему и `theme-merge.sh`; влить шаблоны kc2t или переключить realm на `kc2t`/`kc2t-v2` | документация kc2t: KEYCLOAK |
+| 502/504 через Angie | upstream-адреса нод и порт, bind `KC2T_HTTP_ADDR`, firewall для Angie и источника коннектора, timeouts | документация kc2t: REVERSE-PROXY |
 | портал не стартует из-за LDAP attribute | ошибка `PORTAL_TELEGRAM_LINK_SOURCE=idp requires ... LDAP_TELEGRAM_ATTRIBUTE`; задать атрибут или убрать `PORTAL_LDAP_URL` | [IDP.md](IDP.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | дубли профиля | `preferred_username` в ID token равен `sAMAccountName`; `UpsertIdentity` ищет по `lower(login)`; старые дубли не сливаются автоматически | [IDP.md](IDP.md) |
-| запрос пришёл с неверным client IP | `KC2T_TRUSTED_PROXIES` содержит точный CIDR источника; Angie перезаписывает заголовки `$remote_addr`; untrusted peer даёт `RemoteAddr` | `docs/REVERSE-PROXY.md` kc2t |
+| запрос пришёл с неверным client IP | `KC2T_TRUSTED_PROXIES` содержит точный CIDR источника; Angie перезаписывает заголовки `$remote_addr`; untrusted peer даёт `RemoteAddr` | документация kc2t: REVERSE-PROXY |
 
 Связанные документы: [IDP.md](IDP.md), [INSTALL.md](INSTALL.md),
 [SECURITY.md](SECURITY.md), [TELEGRAM.md](TELEGRAM.md),
