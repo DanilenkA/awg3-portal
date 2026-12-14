@@ -57,7 +57,8 @@ preshared key от портала, адрес из подсети интерфе
 фактор остаётся локальным; `off` — break-glass. Рабочая связка: AD DS как
 источник учёток, групп и Telegram ID, Keycloak как OIDC-провайдер и внешний
 провайдер второго фактора, подтверждающий вход в Telegram —
-[docs/IDP.md](docs/IDP.md).
+[docs/IDP.md](docs/IDP.md). Сквозное руководство по связке с kc2t —
+[docs/KC2T-INTEGRATION.md](docs/KC2T-INTEGRATION.md).
 
 **Привязка Telegram из каталога.** В `PORTAL_TELEGRAM_LINK_SOURCE=idp` chat ID
 приходит из claim `telegramId` или атрибута

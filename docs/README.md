@@ -10,6 +10,7 @@
 | [ADMIN.md](ADMIN.md) | администратор и оператор | ежедневная работа в панели |
 | [CLIENTS.md](CLIENTS.md) | пользователь и администратор | клиенты WireGuard и AmneziaWG, `.conf`, QR, Amnezia JSON |
 | [IDP.md](IDP.md) | администратор IdP | LDAP, AD DS, Keycloak, роли, запись в каталог |
+| [KC2T-INTEGRATION.md](KC2T-INTEGRATION.md) | администратор IdP и сервера | связка AD DS + Keycloak + kc2t: realm, flow, proxy, HA, приёмка |
 | [TELEGRAM.md](TELEGRAM.md) | администратор | токен бота, профиль, Mini App, доставка |
 | [API.md](API.md) | интегратор, разработчик | контракт 0.39.0: вход, ошибки, эндпоинты |
 | [SECURITY.md](SECURITY.md) | администратор безопасности | модель угроз, секреты, hardening |
