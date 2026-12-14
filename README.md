@@ -311,6 +311,20 @@ Single-бандл не содержит `portal-agent`, keepalived и HA-invento
 методом, путём, статусом и длительностью. В HA ответы несут ещё
 `X-Portal-Node`.
 
+## Обновление
+
+Автоустановки нет. Источник обновлений задаётся `PORTAL_UPDATE_URL` — HTTP(S)-каталог
+с `SHA256SUMS`, `SHA256SUMS.sig` и архивами. Для публичных релизов GitHub:
+
+```dotenv
+PORTAL_UPDATE_URL=https://github.com/DanilenkA/awg3-portal/releases/latest/download
+```
+
+Портал читает `SHA256SUMS` и показывает доступную версию; `portal-agent`
+скачивает single-бандл, проверяет подпись ключом
+`/etc/portalawg3/release-key.asc` и ставит только standby-ноду. Порядок —
+[docs/UPGRADE.md](docs/UPGRADE.md) и [docs/HA-UPGRADE.md](docs/HA-UPGRADE.md).
+
 ## Исходный код
 
 В этом репозитории лежат документация продукта и контракт API
@@ -323,9 +337,6 @@ Single-бандл не содержит `portal-agent`, keepalived и HA-invento
   и юнитами.
 - HA-контур рассчитан на две ноды. Третий узел, кворум и 99,9% не поставляются.
   Power fence (IPMI/Proxmox) — зона администратора; `softdog` его не заменяет.
-- В HA-бандле нет подписи: `make sign` требует приватный ключ релиза, поэтому
-  подписанный update в поставляемом виде не проверен. Источник обновлений
-  администратор наполняет сам.
 - Approver без валидного Telegram-токена не выходит на `getMe`: подтверждения
   в HA проверены при `PORTAL_APPROVAL_MODE=off`.
 - 99% доступности не заявляется: внешняя БД без Patroni остаётся единой точкой
