@@ -41,7 +41,7 @@ Angie/nginx-совместимый конфиг, keepalived 2.2. Другие в
 | PostgreSQL | **HA PostgreSQL обязателен для production**: Patroni 3+ с etcd и HAProxy writer `:5432` (или managed HA-кластер). Один PostgreSQL — только тестовый контур: он единая точка отказа. Портал получает только DSN; бэкап, failover, кворум и мониторинг БД — ответственность заказчика |
 | PgBouncer | не поддерживается: transaction pooling ломает `LISTEN` и session advisory locks; нужен прямой DSN до PostgreSQL |
 | `PORTAL_SECRET_KEY` | один и тот же ключ на обеих нодах; при расхождении нода не стартует |
-| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.0 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
+| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.1 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
 | NTP | синхронизация обеих нод; дрейф больше TTL/3 — красный статус |
 | Control-сеть | VRRP и `ip rule` по отдельному интерфейсу, не по клиентскому |
 | Общее хранилище | один путь к артефактам на обеих нодах (позже S3) |

@@ -97,8 +97,8 @@ sudo systemctl restart portalawg3
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.5.0-bundle.tar.gz
-cd portalawg3-v1.5.0
+tar -xzf portalawg3-v1.5.1-bundle.tar.gz
+cd portalawg3-v1.5.1
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -460,12 +460,12 @@ lease-unit, и все их интерфейсы обслуживает одна 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.5.0
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.5.0/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.5.0/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.5.0/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.5.1
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.5.1/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.5.1/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.5.1/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.5.1/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.5.1/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -491,7 +491,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.5.0
+cd /tmp/portalawg3-v1.5.1
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
