@@ -95,6 +95,9 @@ draft или prerelease.
    работают; если нода стала владельцем, сначала перевести интерфейсы.
 5. Установить новый бинарь в `/opt/portalawg3/releases/<версия>/bin/` и
    переключить `/usr/local/bin/portal-agent`; обновить unit, если он изменился.
+   Unit обязан разрешать запись в `/opt/portalawg3/releases`,
+   `/opt/portalawg3/frontend` и `/usr/local/bin` через `ReadWritePaths`;
+   иначе `ProtectSystem=strict` превращает self-update в `read-only file system`.
 6. `systemctl daemon-reload && systemctl start portalawg3-agent`, проверить
    сокет и `status`.
 7. Повторить на второй ноде после переезда интерфейсов.
@@ -139,7 +142,7 @@ portal-agent (`/etc/portalawg3/agent.env`):
 
 `portal migrate` применяет миграции и в том же advisory-lock поднимает
 `cluster_meta.schema.max` до применённой версии. Вниз потолок не двигается;
-ручной `UPDATE` больше не нужен. Бандл 1.5.1 (как и 1.5.0) несёт миграции до `00032` (владелец привязки Telegram) и схему 32;
+ручной `UPDATE` больше не нужен. Бандл 1.5.2 (как и 1.5.0/1.5.1) несёт миграции до `00032` (владелец привязки Telegram) и схему 32;
 1.4.0 нёс до `00031` (группы data VIP, группы размещения) и схему 31, 1.3.0 —
 до `00029` (NAT `except`) и схему 29.
 

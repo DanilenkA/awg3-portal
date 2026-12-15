@@ -150,7 +150,7 @@ PORTAL_TELEGRAM_LINK_SOURCE=idp
   одного claim недостаточно: портал не стартует с ошибкой
   `PORTAL_TELEGRAM_LINK_SOURCE=idp requires PORTAL_LDAP_TELEGRAM_ATTRIBUTE with
   PORTAL_LDAP_URL`. Отдельной доработки кода portalAWG3 для связки не требуется:
-  нужные параметры есть в 1.5.0 и 1.5.1, а при заданном `PORTAL_LDAP_URL` достаточно
+  нужные параметры есть в 1.5.0–1.5.2, а при заданном `PORTAL_LDAP_URL` достаточно
   задать `PORTAL_LDAP_TELEGRAM_ATTRIBUTE=kc2tTelegramId`.
 - `UpsertIdentity` в `internal/store/users.go`: в транзакции ищет
   `user_identities` по `provider` + `subject`; если привязки нет, ищет

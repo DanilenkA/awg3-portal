@@ -37,6 +37,9 @@ epoch в запросе не совпадает с его состоянием.
 - `StateDirectory=portalawg3-agent` (`0700`), `RuntimeDirectory=portalawg3`,
   `RuntimeDirectoryPreserve=yes`: остановка одного юнита не удаляет общий
   каталог с сокетом агента и маркерами keepalived;
+- `ReadWritePaths=/opt/portalawg3/releases /opt/portalawg3/frontend /usr/local/bin`:
+  под `ProtectSystem=strict` это единственные каталоги, куда агент пишет при
+  self-update; без них установка падает с `read-only file system`;
 - `Before=portalawg3.service`: портал в HA-режиме проверяет сокет на старте.
 - `ExecStartPost` ждёт появления сокета до 10 с: `Type=simple` сам по себе не
   гарантирует, что listener уже создан, а стартовая проверка портала требует
@@ -54,6 +57,7 @@ keepalived, поэтому остановка не доходит до `TimeoutS
 ```text
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths=/opt/portalawg3/releases /opt/portalawg3/frontend /usr/local/bin
 ProtectHome=read-only
 PrivateTmp=true
 ProtectClock=true

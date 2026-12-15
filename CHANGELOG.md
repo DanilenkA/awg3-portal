@@ -3,6 +3,21 @@
 Список изменений по возможностям. Версия контракта API и версия схемы БД
 указаны в разделе релиза.
 
+## v1.5.2 — 2026-12-15
+
+Контракт API 0.39.0, схема БД 32. Hotfix агента обновления.
+
+### Агент обновления
+
+- `portalawg3-agent.service` получил
+  `ReadWritePaths=/opt/portalawg3/releases /opt/portalawg3/frontend /usr/local/bin`.
+  Под `ProtectSystem=strict` установка релиза падала на
+  `unlinkat ... read-only file system`.
+- `scripts/check-ha-templates.sh` проверяет эти пути, чтобы sandbox не сломал
+  self-update снова.
+- Агент 1.5.0/1.5.1 с прежним юнитом не может обновиться сам: исправленный unit
+  ставится вручную или ролью `vpn_ha`; после этого API-обновление работает.
+
 ## v1.5.1 — 2026-12-15
 
 Контракт API 0.39.0, схема БД 32. Патч интерфейса: API, миграции и backend не

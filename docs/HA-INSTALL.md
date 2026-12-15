@@ -41,7 +41,7 @@ Angie/nginx-совместимый конфиг, keepalived 2.2. Другие в
 | PostgreSQL | **HA PostgreSQL обязателен для production**: Patroni 3+ с etcd и HAProxy writer `:5432` (или managed HA-кластер). Один PostgreSQL — только тестовый контур: он единая точка отказа. Портал получает только DSN; бэкап, failover, кворум и мониторинг БД — ответственность заказчика |
 | PgBouncer | не поддерживается: transaction pooling ломает `LISTEN` и session advisory locks; нужен прямой DSN до PostgreSQL |
 | `PORTAL_SECRET_KEY` | один и тот же ключ на обеих нодах; при расхождении нода не стартует |
-| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.1 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
+| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.2 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
 | NTP | синхронизация обеих нод; дрейф больше TTL/3 — красный статус |
 | Control-сеть | VRRP и `ip rule` по отдельному интерфейсу, не по клиентскому |
 | Общее хранилище | один путь к артефактам на обеих нодах (позже S3) |
@@ -453,8 +453,8 @@ standby. `GET /cluster` показывает VIP, роли и операции.
   управляет TUN, DNAT/SNAT, nftables-шимом и маршрутами; `portalawg3` имеет
   `CAP_NET_ADMIN`/`CAP_NET_RAW` только для firewall-менеджера и DNAT/SNAT не
   управляет. Юнит агента включает `NoNewPrivileges`, `ProtectSystem=strict`,
-  `ProtectHome=read-only`, `RestrictNamespaces`, `RestrictAddressFamilies` и
-  `UMask=0077`.
+  `ReadWritePaths` для releases/SPA/симлинков, `ProtectHome=read-only`,
+  `RestrictNamespaces`, `RestrictAddressFamilies` и `UMask=0077`.
 - Сокет агента — `0600`, uid портала проверяется через `SO_PEERCRED`.
 - Публичный ключ релиза (`release-key.asc`) лежит на ноде, приватный ключ
   подписи — только у владельца релиза.
