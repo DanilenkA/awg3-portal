@@ -40,7 +40,7 @@ keepalived, VIP и HA-inventory. Две ноды ставятся из отде�
 | SQL-миграции | внутри бинаря портала, применяются через `PORTAL_DB_MIGRATE_ON_START` |
 | `portal-agent`, keepalived, Angie-шаблоны, HA-inventory | HA-бандл `portalawg3-<версия>-ha-bundle.tar.gz` и [HA-INSTALL.md](HA-INSTALL.md) |
 | Прокси, сертификат, IdP, PostgreSQL | инфраструктура администратора |
-| Docker-образ | `make docker-build` из репозитория |
+| Docker-образ | не входит в поставку: используется бандл и systemd |
 
 ## Требования
 
@@ -97,8 +97,8 @@ sudo systemctl restart portalawg3
 ## Шаг 1. Проверить бандл
 
 ```bash
-tar -xzf portalawg3-v1.5.2-bundle.tar.gz
-cd portalawg3-v1.5.2
+tar -xzf portalawg3-v1.5.3-bundle.tar.gz
+cd portalawg3-v1.5.3
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -369,7 +369,7 @@ LDAP:
 | `PORTAL_LDAP_OPERATOR_SUBJECTS` | пусто | то же для `operator` |
 | `PORTAL_LDAP_START_TLS` | `false` | StartTLS на `ldap://` |
 | `PORTAL_LDAP_ALLOW_PLAINTEXT` | `false` | разрешить открытый LDAP |
-| `PORTAL_LDAP_TELEGRAM_ATTRIBUTE` | пусто | атрибут chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp`; для AD DS — `telegramId` |
+| `PORTAL_LDAP_TELEGRAM_ATTRIBUTE` | пусто | атрибут chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp`; для AD DS — `kc2tTelegramId` |
 
 OIDC:
 
@@ -386,7 +386,7 @@ OIDC:
 | `PORTAL_OIDC_ADMIN_SUBJECTS` | пусто | `sub`-исключения для `admin` |
 | `PORTAL_OIDC_OPERATOR_SUBJECTS` | пусто | `sub`-исключения для `operator` |
 | `PORTAL_OIDC_INSECURE_HTTP` | `false` | разрешить issuer по `http` |
-| `PORTAL_OIDC_TELEGRAM_CLAIM` | — | claim с chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp`; имя должно совпадать с маппером IdP, поэтому задавайте его явно |
+| `PORTAL_OIDC_TELEGRAM_CLAIM` | `kc2tTelegramId` | claim с chat ID для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp` |
 
 Keycloak Admin API:
 
@@ -460,12 +460,12 @@ lease-unit, и все их интерфейсы обслуживает одна 
 ## Шаг 7. Бинари и юниты
 
 ```bash
-cd /tmp/portalawg3-v1.5.2
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.5.2/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.5.2/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.5.2/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.5.2/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.5.2/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.5.3
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.5.3/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.5.3/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.5.3/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.5.3/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.5.3/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -491,7 +491,7 @@ sudo systemctl enable portalawg3 portalawg3-approver
 Собранный SPA лежит в бандле, Node на целевой машине не нужен:
 
 ```bash
-cd /tmp/portalawg3-v1.5.2
+cd /tmp/portalawg3-v1.5.3
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/
@@ -571,6 +571,36 @@ PostgreSQL доступен и схема не ниже 32; иначе 503 с к
 
 Пример для Angie или nginx:
 
+### Cloudflare Tunnel (`cloudflared`)
+
+Вместо Angie или перед ним можно опубликовать панель через Cloudflare Tunnel:
+`cloudflared` на ноде проксирует публичный `https://<hostname>` на
+`http://127.0.0.1:8080`. TLS завершается на стороне Cloudflare; портал слушает
+loopback и не публикует HTTP-порт наружу. В `portal.env` задайте
+`PORTAL_PUBLIC_URL=https://<hostname>` и добавьте источник коннектора в
+`PORTAL_TRUSTED_PROXIES` (`127.0.0.1/32` и `::1/128` для локального коннектора,
+адрес или узкую подсеть для контейнера). Не проксируйте через туннель `/metrics`
+и не открывайте `PORTAL_HTTP_ADDR` в LAN или Интернет.
+
+### Cloudflare Tunnel и Angie/NLB одновременно
+
+Внешний Cloudflare Tunnel и внутренний Angie/NLB могут работать одновременно на
+одном публичном hostname:
+
+- внешние пользователи приходят через Cloudflare в `cloudflared` на каждой ноде,
+  коннектор проксирует в локальный `127.0.0.1:8080`;
+- внутренние пользователи по split-horizon DNS идут на Angie/NLB; Angie на
+  каждой ноде слушает внутренний адрес и проксирует в тот же
+  `127.0.0.1:8080`, а NLB балансирует между Angie обеих нод.
+
+Оба пути попадают в один HTTP-listener портала и одну PostgreSQL, поэтому
+web/API остаётся active/active. В `PORTAL_TRUSTED_PROXIES` перечислите
+loopback-адреса локальных Angie и `cloudflared` (`127.0.0.1/32`, `::1/128`).
+Если NLB ходит напрямую в портал без локального Angie, используйте
+`PORTAL_WEB_INGRESS=nlb` с адресом ноды в `PORTAL_HTTP_ADDR`, а `cloudflared`
+направьте на тот же адрес и добавьте источник коннектора в доверенные proxy.
+TLS-терминатор и DNS — зона администратора.
+
 ```nginx
 server {
     listen 80;
@@ -615,12 +645,14 @@ server {
 
 Прокси передаёт адрес клиента заголовком, но портал верит заголовку только от
 доверенного peer'а. Задайте `PORTAL_TRUSTED_PROXIES` с адресом прокси:
-`127.0.0.1/32` для Angie на том же хосте, `::1/128` для IPv6-loopback, подсеть
-контейнера для cloudflared в Docker. Портал берёт `CF-Connecting-IP`
-(Cloudflare Tunnel), иначе `X-Real-IP`, иначе первый валидный адрес
-`X-Forwarded-For`. Без переменной или с чужим адресом источником остаётся адрес
-соединения: audit, лимиты входа и Mini App, IP сессии и access-лог получают
-peer, поэтому прямой доступ к порталу нельзя выдать за другой адрес заголовком.
+`127.0.0.1/32` для Angie на том же хосте и локального `cloudflared`, `::1/128`
+для IPv6-loopback, адрес или узкую подсеть коннектора в другом контейнере.
+Портал берёт `CF-Connecting-IP` (Cloudflare Tunnel), иначе `X-Real-IP`, иначе
+первый валидный адрес `X-Forwarded-For`. Без переменной или с чужим адресом
+источником остаётся адрес соединения: audit, лимиты входа и Mini App, IP сессии
+и access-лог получают peer, поэтому прямой доступ к порталу нельзя выдать за
+другой адрес заголовком. В Angie перезаписывайте клиентские заголовки значением
+`$remote_addr`, а не `$proxy_add_x_forwarded_for`.
 
 Проверка и включение:
 
@@ -663,7 +695,7 @@ sudo journalctl -u portalawg3-approver -n 50 --no-pager
 один раз в панели.
 
 С `PORTAL_TELEGRAM_LINK_SOURCE=idp` чат назначает каталог: привязка появляется
-при первом входе через IdP из атрибута `telegramId`, кнопки привязки и
+при первом входе через IdP из атрибута `kc2tTelegramId`, кнопки привязки и
 отвязки в панели скрыты, админские кнопки отвечают 409 `telegram.managed_by_idp`.
 Старт с этим режимом один раз удаляет ручные привязки (аудит
 `telegram.link_cleared`, причина `idp_mode_enabled`). Подробности, включая
@@ -692,7 +724,7 @@ sudo sh -c 'set -a; . /etc/portalawg3/portal.env; set +a; /usr/local/bin/portal 
 | --- | --- | --- |
 | Версия | `curl -sS http://127.0.0.1:8080/healthz` | 200, версия и коммит в теле |
 | Готовность | `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz` | 200 |
-| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 19 |
+| Схема | `psql "$DSN" -Atc "select max(version_id) from goose_db_version"` | 32 |
 | Внешний вход | `curl -sS -o /dev/null -w '%{http_code}\n' https://vpn.example.com/healthz` | 200 |
 | Mini App | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://vpn.example.com/tma` | 200 `text/html` |
 | Экран по прямому адресу | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Accept: text/html' https://vpn.example.com/login` | 200 `text/html` |
@@ -726,6 +758,7 @@ curl -sS "https://vpn.example.com/peers/<id>/config?link=<токен>" | head -5
 | Задача | Документ |
 | --- | --- |
 | Настроить IdP и роли | [IDP.md](IDP.md) |
+| Развернуть связку AD DS + Keycloak + kc2t | [KC2T-INTEGRATION.md](KC2T-INTEGRATION.md) |
 | Настроить бота и Mini App | [TELEGRAM.md](TELEGRAM.md) |
 | Понять экраны и ежедневные операции | [ADMIN.md](ADMIN.md) |
 | Обновление и откат | [UPGRADE.md](UPGRADE.md) |

@@ -3641,7 +3641,7 @@ paths:
 
         Preconditions: the target is a registered online node on the same
         version and schema, the role has a live holder, the target is not the
-        holder and no other role transfer runs. The handoff is asynchronous;
+        holder and no other role transfer runs. The role transfer is asynchronous;
         a target that never takes the lock fails the operation after the
         transfer deadline.
 

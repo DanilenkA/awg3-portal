@@ -35,13 +35,20 @@
 непригодны: список режется по запятым, а DN из них состоит. Роль в LDAP
 выдаётся только группами.
 
-## Рекомендуемая связка AD DS + Keycloak + внешний второй фактор
+## Рекомендуемая связка AD DS + Keycloak + kc2t
+
+Рекомендуемая связка — AD DS + Keycloak + [kc2t](https://github.com/DanilenkA/kc2t).
+kc2t — самостоятельный продукт: Telegram-второй фактор, сброс пароля, коды
+восстановления и собственный кабинет. portalAWG3 — отдельный продукт: панель
+WireGuard/AmneziaWG с собственным Telegram-ботом, подтверждениями подключений
+и собственным кабинетом Mini App. У каждого продукта свой бот и свой кабинет;
+смешивать kc2t и portalAWG3 в одном боте или одном кабинете нельзя.
 
 | Компонент | За что отвечает | Что отдаёт порталу |
 | --- | --- | --- |
-| AD DS | учётки, пароли, ролевые группы, атрибут `telegramId` | группы `awg3porta_*` и `telegramId` через LDAP |
-| Keycloak | OIDC-провайдер: федерация LDAP, browser flow со вторым фактором, claim'ы | `preferred_username`, `groups`, `telegramId`, `acr`, `amr` |
-| внешний провайдер | второй фактор в Telegram, коды восстановления, forgot/reset, кабинет | `acr=mfa` в подписанном ID token |
+| AD DS | учётки, пароли, ролевые группы, атрибут `kc2tTelegramId` | группы `awg3porta_*` и `kc2tTelegramId` через LDAP |
+| Keycloak | OIDC-провайдер: федерация LDAP, browser flow с kc2t, claim'ы | `preferred_username`, `groups`, `kc2tTelegramId`, `acr`, `amr` |
+| kc2t | второй фактор в Telegram, коды восстановления, forgot/reset, кабинет | `acr=kc2t` в ID token (вычисляет Keycloak по `acr.loa.map`) |
 | portalAWG3 | OIDC-клиент, интерфейсы и пиры, approvals, бот, Mini App, кабинет | — |
 
 Роли внутри связки:
@@ -49,21 +56,50 @@
 - AD DS — единственный владелец учёток: человека заводят и отключают только
   там. Keycloak паролей не хранит, группы приходят федерацией.
 - Keycloak — единственный OIDC-провайдер для портала. Его native reset отключён
-  или ведёт на внешний провайдер второго фактора: письма в этой связке не
-  отправляются, SMTP не нужен.
-- Внешний провайдер подтверждает второй фактор и ставит `acr=mfa`. Портал с
+  или ведёт на kc2t: письма в этой связке не отправляются, SMTP не нужен.
+- kc2t подтверждает второй фактор в Telegram; `acr=kc2t` в ID token
+  вычисляет Keycloak из LoA сессии и `acr.loa.map` клиента. Портал с
   `PORTAL_AUTH_MFA_MODE=auto` доверяет этому значению и не спрашивает свой
   TOTP; остальные входы получают локальный фактор.
 - Telegram chat ID живёт в AD DS. В `PORTAL_TELEGRAM_LINK_SOURCE=idp` портал
-  только читает claim `telegramId` и пишет `telegram_links` при каждом
+  только читает claim `kc2tTelegramId` и пишет `telegram_links` при каждом
   входе, а панель и бот привязку не меняют.
 
-Бот, approvals, Mini App и кабинет остаются в портале и не зависят от того, кто
-подтвердил вход. Нужен ли бот, решает `PORTAL_APPROVAL_MODE`, а не способ входа.
+Бот, approvals, Mini App и кабинет остаются в portalAWG3 и не зависят от того,
+кто подтвердил вход. Нужен ли бот, решает `PORTAL_APPROVAL_MODE`, а не способ
+входа. У kc2t собственный Telegram-бот и собственный кабинет для второго
+фактора, reset и recovery: это отдельные бот и кабинет, их нельзя объединять с
+ботами и кабинетом portalAWG3.
 
-Имя claim'а и атрибута задаётся явно: `PORTAL_OIDC_TELEGRAM_CLAIM` и
-`PORTAL_LDAP_TELEGRAM_ATTRIBUTE` должны совпадать с тем, что пишет IdP. В
-примерах ниже используется `telegramId`.
+`kc2tTelegramId` — значение по умолчанию для `PORTAL_OIDC_TELEGRAM_CLAIM` и
+`PORTAL_LDAP_TELEGRAM_ATTRIBUTE`. Атрибут с другим именем работает, если его
+одинаково назвать в обоих параметрах.
+
+Пошаговое внедрение связки, proxy/HA и приёмка — в
+[KC2T-INTEGRATION.md](KC2T-INTEGRATION.md).
+
+## Режим и провайдеры
+
+`PORTAL_AUTH_MODE` решает, кто может войти. Настройки провайдера только
+описывают, что портал умеет читать, поэтому оба клиента могут быть заполнены
+одновременно.
+
+| `PORTAL_AUTH_MODE` | Вход по OIDC | Вход по LDAP |
+| --- | --- | --- |
+| `oidc` | да | нет |
+| `ldap` | нет | да |
+| `mixed` | да | да |
+| `dev` | нет | нет |
+| `disabled` | нет | нет; сервис аутентификации не создаётся |
+
+`GET /auth/providers` отдаёт ровно то, что разрешено режимом. Выключенный вход
+отвечает 404 `auth.provider_disabled` и не создаёт сессию: скрыть провайдера в
+интерфейсе недостаточно, endpoint публичный.
+
+LDAP в режиме `oidc` не удаляется и не отключается как клиент. Из каталога
+по-прежнему читаются группы, профили и атрибут Telegram, а запись групп идёт
+через LDAP, когда это разрешено `PORTAL_IDP_WRITE`. Выключен только вход по
+паролю: иначе форма обходила бы провайдера и его второй фактор.
 
 ## LDAP
 
@@ -180,7 +216,7 @@ PORTAL_LDAP_USER_GROUPS=awg3porta_users
 `unicodePwd` и `pwdLastSet`, писать `member` у ролевых групп. Делегирование:
 `Create User objects`, `Write userPassword`, `Write pwdLastSet`, `Write member`.
 Для режима `PORTAL_TELEGRAM_LINK_SOURCE=idp` учётка `svc-portalawg3` должна ещё
-читать атрибут `telegramId` на объектах пользователей: портал запрашивает
+читать атрибут `kc2tTelegramId` на объектах пользователей: портал запрашивает
 его в том же поиске, что `sAMAccountName`, `cn`, `mail` и `memberOf`.
 
 Грабли AD DS:
@@ -242,7 +278,7 @@ PORTAL_OIDC_OPERATOR_GROUPS=awg3porta_operators
 | Маппер | Тип | Настройка |
 | --- | --- | --- |
 | `groups` | `oidc-group-membership-mapper` | `full.path=false`: портал сравнивает короткие CN |
-| `telegramId` | `oidc-usermodel-attribute-mapper` | атрибут пользователя `telegramId`, в ID token |
+| `kc2tTelegramId` | `oidc-usermodel-attribute-mapper` | атрибут пользователя `kc2tTelegramId`, в ID token |
 
 Группы `awg3porta_*` приходят из AD DS маппером федерации (LDAP group mapper)
 только на чтение: при `PORTAL_IDP_WRITE=false` портал в каталог не пишет. Группа
@@ -254,15 +290,15 @@ PORTAL_OIDC_OPERATOR_GROUPS=awg3porta_operators
 
 | `acr.loa.map` | Что видит портал |
 | --- | --- |
-| `{"mfa":1}` | свежий вход со вторым фактором даёт `acr=mfa`; SSO по cookie Keycloak даёт `acr=0`, и локальный фактор обязателен |
-| `{"mfa":0}` | `acr=0` совпадает с `mfa`, поэтому SSO тоже считается подтверждённым входом |
+| `{"kc2t":1}` | свежий вход через kc2t даёт `acr=kc2t`; SSO по cookie Keycloak даёт `acr=0`, и локальный фактор обязателен |
+| `{"kc2t":0}` | `acr=0` совпадает с kc2t, поэтому SSO тоже считается подтверждённым входом |
 
 Первый вариант строже: второй фактор спрашивают при каждом новом входе. Второй
 удобнее для повторных заходов в течение сессии Keycloak, но `acr=0` перестаёт
 отличать свежее подтверждение от SSO. Выбор фиксируется в
 `PORTAL_OIDC_TRUSTED_ACR`.
 
-Если `telegramId` не попадает в профиль пользователя Keycloak, claim будет
+Если `kc2tTelegramId` не попадает в профиль пользователя Keycloak, claim будет
 пустым: включите атрибут в LDAP-маппер федерации или разрешите unmanaged
 attributes в профиле realm. Пустой claim при `PORTAL_TELEGRAM_LINK_SOURCE=idp`
 удаляет привязку на этом входе.
@@ -283,7 +319,7 @@ OIDC-входа, в проверенном ID token которого есть д
 
 ```ini
 PORTAL_AUTH_MFA_MODE=auto
-PORTAL_OIDC_TRUSTED_ACR=mfa
+PORTAL_OIDC_TRUSTED_ACR=kc2t
 PORTAL_OIDC_TRUSTED_AMR=mfa,otp
 ```
 
@@ -302,10 +338,12 @@ PORTAL_OIDC_TRUSTED_AMR=mfa,otp
 локальный фактор даже при доверенном claim, `off` остаётся break-glass и снимает
 фактор со всех входов.
 
-Внешний провайдер помечает подтверждённый вход значением `acr=mfa`. Keycloak после
-OTP добавляет в `amr` значение `otp` или `mfa`. Сверьте фактические значения в ID
-token своего realm и впишите их в списки. Если ID token не несёт нужного
-значения, вход продолжается с локальным фактором, а не падает.
+Провайдер kc2t завершает подтверждённый вход; Keycloak вычисляет `acr` маппером
+`AcrProtocolMapper` из уровня аутентификации сессии и `acr.loa.map` клиента.
+Keycloak после OTP добавляет в `amr` значение `otp` или `mfa`. Сверьте
+фактические значения в ID token своего realm и впишите их в списки. Если ID
+token не несёт нужного значения, вход продолжается с локальным фактором, а не
+падает.
 
 ### Telegram ID из провайдера
 
@@ -315,13 +353,13 @@ token своего realm и впишите их в списки. Если ID tok
 
 ```ini
 PORTAL_TELEGRAM_LINK_SOURCE=idp
-PORTAL_OIDC_TELEGRAM_CLAIM=telegramId
-PORTAL_LDAP_TELEGRAM_ATTRIBUTE=telegramId
+PORTAL_OIDC_TELEGRAM_CLAIM=kc2tTelegramId
+PORTAL_LDAP_TELEGRAM_ATTRIBUTE=kc2tTelegramId
 ```
 
 - `PORTAL_TELEGRAM_LINK_SOURCE` — `manual` (по умолчанию) или `idp`.
-- `PORTAL_OIDC_TELEGRAM_CLAIM` — claim ID token; имя задаётся явно и совпадает с
-  маппером IdP. Keycloak отдаёт его LDAP-маппером realm из атрибута AD DS.
+- `PORTAL_OIDC_TELEGRAM_CLAIM` — claim ID token, по умолчанию `kc2tTelegramId`;
+  Keycloak отдаёт его LDAP-маппером realm из атрибута AD DS.
 - `PORTAL_LDAP_TELEGRAM_ATTRIBUTE` — атрибут LDAP-поиска, по умолчанию пусто:
   LDAP не управляет привязкой.
 
@@ -495,7 +533,9 @@ Keycloak `temporary=true`. Если провайдер флаг не приня�
 ## Смешанный режим
 
 `PORTAL_AUTH_MODE=mixed` включает и LDAP, и OIDC. Настройте оба провайдера и оба
-набора групп. Учётка, привязанная к обоим, пишется через LDAP.
+набора групп. Учётка, привязанная к обоим, пишется через LDAP. `/auth/providers`
+показывает оба входа; в режимах `oidc` и `ldap` второй вход закрыт, даже если
+его настройки заполнены (см. «Режим и провайдеры»).
 
 ## Переход с LDAP на Keycloak
 
@@ -525,7 +565,7 @@ Keycloak `temporary=true`. Если провайдер флаг не приня�
 
 1. Снять дамп базы и `secret.key` по [UPGRADE.md](UPGRADE.md).
 2. Создать клиент `portalawg3` и мапперы; проверить, что в ID token приходят
-   `preferred_username`, `groups` и `telegramId`.
+   `preferred_username`, `groups` и `kc2tTelegramId`.
 3. Проверить вход тестовой учёткой в режиме `PORTAL_AUTH_MODE=mixed`: LDAP
    продолжает работать, OIDC добавляется рядом.
 4. Сверить логины: у каждой учётки `preferred_username` должен совпадать с
@@ -534,11 +574,13 @@ Keycloak `temporary=true`. Если провайдер флаг не приня�
 5. Включить `PORTAL_AUTH_MFA_MODE=auto` и `PORTAL_OIDC_TRUSTED_ACR` (или `_AMR`)
    после того, как провайдер действительно ставит это значение.
 6. Перевести привязку чата: `PORTAL_TELEGRAM_LINK_SOURCE=idp`, непустой
-   `telegramId` у всех, кому нужен Telegram. Первый старт удалит ручные
+   `kc2tTelegramId` у всех, кому нужен Telegram. Первый старт удалит ручные
    привязки (`telegram.link_cleared`, `reason=idp_mode_enabled`).
 7. Проверить approvals: в `web` бот не нужен, в `telegram` нужен живой approver и
    привязанный чат владельца.
-8. Убрать LDAP из входа, когда OIDC стабилен: `PORTAL_AUTH_MODE=oidc`.
+8. Убрать LDAP из входа, когда OIDC стабилен: `PORTAL_AUTH_MODE=oidc`. В этом
+   режиме `/auth/ldap/login` отвечает 404 `auth.provider_disabled`; блок
+   `PORTAL_LDAP_*` можно оставить для групп, профилей и атрибута Telegram.
 
 ### Откат
 

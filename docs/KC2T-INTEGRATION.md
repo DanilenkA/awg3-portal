@@ -1,5 +1,10 @@
 # Интеграция kc2t с AD DS, Keycloak и portalAWG3
 
+kc2t — самостоятельный продукт (публичный репозиторий
+[DanilenkA/kc2t](https://github.com/DanilenkA/kc2t), актуальный релиз v0.1.0);
+это руководство описывает необязательную интеграцию с portalAWG3 и не
+ограничивает kc2t одним порталом.
+
 Руководство для администратора, который разворачивает связку, проверяет вход и
 откатывает изменения без чтения исходников. Базовая модель входа, роли,
 `acr.loa.map`, привязка Telegram и откат описаны в [IDP.md](IDP.md). Этот
@@ -48,6 +53,15 @@ portalAWG3 --OIDC--> Keycloak --kc2t provider--> kc2t
 | kc2t | подтверждения Telegram, reset-ссылки, recovery codes, кабинет | подтверждает второй фактор, сбрасывает пароль по LDAPS, ведёт audit, обслуживает `/forgot`, `/reset`, `/forgot/wait`, `/tma` и кабинет |
 | portalAWG3 | профили, роли, сессии | проверяет OIDC-токен, принимает только доверенный `acr`, создаёт или находит профиль, назначает роли по группам, использует IdP как источник Telegram-привязки |
 
+**Два продукта — два бота и два кабинета.** kc2t — самостоятельный продукт для
+Telegram-второго фактора, сброса пароля, recovery и собственного кабинета. У него
+свой Telegram-бот (токен, домен Mini App и BotFather настраиваются отдельно) и
+свой кабинет (браузерный и `/tma`). portalAWG3 — отдельный продукт для
+интерфейсов, пиров и подтверждения подключений: у него собственный Telegram-бот
+и собственный кабинет Mini App. Смешивать оба продукта в одном боте или одном
+кабинете нельзя: не используйте токен одного продукта для другого и не
+объединяйте их команды и кнопки.
+
 kc2t provider не выставляет `acr` сам. Провайдер завершает шаг
 `kc2t-telegram` и сообщает Keycloak успешный вход; `acr` вычисляет
 `AcrProtocolMapper` Keycloak из уровня аутентификации (LoA) сессии и атрибута
@@ -64,10 +78,12 @@ portalAWG3 `https://kc.example.com/realms/<realm>`.
   `/forgot`, `kc2tctl reset-password --realm` и закрытие сессий. Это не список
   OIDC-issuer. Issuer портала остаётся
   `https://kc.example.com/realms/<realm>`.
-- `browserFlow=browser` остаётся realm-wide значением по умолчанию.
-- Flow `kc2t browser` назначается клиентам `kc2t-cabinet` и `portalawg3` через
-  `authenticationFlowBindingOverrides`. Остальные клиенты realm, включая PVE и
-  DNS, override не получают. Менять realm-wide `browserFlow` ради портала нельзя.
+- Подтверждённая и проверенная схема — realm-wide `browserFlow=kc2t browser` в
+  каждом realm, где используется kc2t. Шаблон
+  `deploy/keycloak/kc2t-realm.json.tmpl` задаёт `browserFlow: "kc2t browser"`;
+  client-level `authenticationFlowBindingOverrides` не требуются и в проверенной
+  схеме не используются. Все клиенты browser flow этого realm проходят flow
+  kc2t; клиенту, которому нужен stock flow Keycloak, нужен отдельный realm.
 - В flow `auth-cookie` и subflow `kc2t forms` находятся на одном уровне как
   `ALTERNATIVE`; внутри subflow `Username Password Form` и `kc2t-telegram` —
   `REQUIRED`. Живая SSO cookie пропускает Telegram; `prompt=login` требует
@@ -140,6 +156,10 @@ PORTAL_TELEGRAM_LINK_SOURCE=idp
 - `PORTAL_OIDC_CLIENT_SECRET_FILE` — файл `0600` с секретом клиента. Секреты,
   DSN, LDAP bind и остальные пароли задаются по [INSTALL.md](INSTALL.md) и
   [IDP.md](IDP.md); в примере только имена файлов.
+- `PORTAL_AUTH_MODE=oidc` разрешает только OIDC-вход: `POST /auth/ldap/login`
+  отвечает 404 `auth.provider_disabled`, а `/auth/providers` показывает только
+  OIDC. Блок `PORTAL_LDAP_*` остаётся для чтения групп, профиля и атрибута
+  `kc2tTelegramId`; см. «Режим и провайдеры» в [IDP.md](IDP.md).
 - `PORTAL_AUTH_MFA_MODE=auto` требует OIDC-провайдера и хотя бы один непустой
   список доверия; здесь это `PORTAL_OIDC_TRUSTED_ACR=kc2t`. Пустой или чужой
   `acr` оставляет локальный фактор обязательным (fail closed).
@@ -150,7 +170,7 @@ PORTAL_TELEGRAM_LINK_SOURCE=idp
   одного claim недостаточно: портал не стартует с ошибкой
   `PORTAL_TELEGRAM_LINK_SOURCE=idp requires PORTAL_LDAP_TELEGRAM_ATTRIBUTE with
   PORTAL_LDAP_URL`. Отдельной доработки кода portalAWG3 для связки не требуется:
-  нужные параметры есть в 1.5.0–1.5.2, а при заданном `PORTAL_LDAP_URL` достаточно
+  нужные параметры есть в 1.5.0 и новее, а при заданном `PORTAL_LDAP_URL` достаточно
   задать `PORTAL_LDAP_TELEGRAM_ATTRIBUTE=kc2tTelegramId`.
 - `UpsertIdentity` в `internal/store/users.go`: в транзакции ищет
   `user_identities` по `provider` + `subject`; если привязки нет, ищет
@@ -199,7 +219,8 @@ AD DS — источник привязки Telegram и её отзыва. `kc2t
 2. AD DS: атрибут `kc2tTelegramId`, ролевые группы `awg3porta_*`, обязательная
    группа доступа к kc2t.
 3. Keycloak: клиенты `portalawg3` и `kc2t-cabinet`, мапперы, `acr.loa.map`,
-   client-level flow bindings. Realm-wide `browserFlow` не менять.
+   realm-wide `browserFlow=kc2t browser` (подтверждённая схема, без
+   client-level overrides) и `kc2t.forgot.url` в каждом realm.
 4. kc2t: realm и allowlist, доверенные proxy, flow, тема; проверить `/readyz` и
    discovery.
 5. portalAWG3: конфигурация из раздела 3; миграция портала отдельным шагом.
@@ -209,7 +230,9 @@ AD DS — источник привязки Telegram и её отзыва. `kc2t
 ## 5. Reset, recovery и кабинет
 
 - `/forgot` и `/reset/` обслуживает kc2t, не Keycloak. Ссылка «Забыли пароль?»
-  на странице входа Keycloak ведёт на `/forgot?realm=<realm>` (тема kc2t).
+  на странице входа Keycloak ведёт на `<kc2t.forgot.url>?realm=<realm>` (тема
+  kc2t); атрибут realm `kc2t.forgot.url` задаётся в каждом realm, без него
+  ссылка скрыта.
 - Reset учитывает `?realm=<realm>`; realm сохраняется в sealed reference,
   `password_resets`, rate limits, audit и закрытии сессий. `/forgot/wait?ref=...`
   показывает `pending`, `sent` или `expired` через `<meta refresh>` без
@@ -231,7 +254,11 @@ AD DS — источник привязки Telegram и её отзыва. `kc2t
   кодов блокируют ввод на 15 минут; блокировка считается по строкам `audit` и
   снимается сама, команды unlock нет. Коды хранятся как HMAC-SHA256 с ключом
   `recovery-code.key` вне БД.
-- Browser cabinet и Mini App используют разные сессии. Браузерный кабинет —
+- Кабинет kc2t и кабинет portalAWG3 — разные продукты с разными сессиями и
+  разными ботами; вход в Mini App portalAWG3 не открывает кабинет kc2t, и
+  наоборот. У kc2t свой кабинет обслуживает `/forgot`, `/reset`, `/forgot/wait`
+  и `/tma`; у portalAWG3 свой `/tma` для пиров.
+- Browser cabinet и Mini App kc2t используют разные сессии. Браузерный кабинет —
   OIDC redirect, sealed cookie на 8 часов (`HttpOnly; Secure; SameSite=Lax`),
   authorization request — sealed cookie 10 минут. Mini App открывается `/tma` и
   отправляет `initData` в `POST /auth/tma` (HMAC токеном бота, `auth_date` не
@@ -243,17 +270,20 @@ AD DS — источник привязки Telegram и её отзыва. `kc2t
 
 ## 6. Reverse proxy, Cloudflare Tunnel и доверенные proxy
 
-Три основных пути к kc2t:
+Проверенные пути развёртывания — Angie reverse proxy и Cloudflare Tunnel
+(cloudflared). Оба работают с одним публичным hostname, одинаковым
+`KC2T_PUBLIC_URL` на нодах, realm-wide `browserFlow=kc2t browser` и атрибутом
+`kc2t.forgot.url` в каждом realm.
 
-| Путь | Как устроен |
-| --- | --- |
-| direct origin | HTTP на адрес ноды `<node-ip>:8090` |
-| Angie | `https://kc2t.example.com` → upstream оба узла `:8090` |
-| Cloudflare Tunnel | публичный `https://kc2t.example.com` → cloudflared на ноде → origin ноды |
-| Cloudflare → Angie | публичный hostname → Angie → узлы; только если такая цепочка настроена |
+| Путь | Как устроен | Статус |
+| --- | --- | --- |
+| Angie | `https://kc2t.example.com` → upstream оба узла `:8090` | подтверждён и проверен |
+| Cloudflare Tunnel | публичный `https://kc2t.example.com` → cloudflared на ноде → origin ноды | подтверждён и проверен |
+| direct origin | HTTP на адрес ноды `<node-ip>:8090` | диагностический origin-доступ |
+| Cloudflare → Angie | публичный hostname → Angie → узлы; только если такая цепочка настроена | условный вариант |
 
 Cloudflare → Angie — условный вариант. Не заявляйте его подтверждённым, если
-цепочка не настроена; по умолчанию достаточно трёх путей выше.
+цепочка не настроена.
 
 Пример модели:
 
@@ -318,12 +348,12 @@ Client IP:
   `KC2T_DB_MIGRATE_ON_START=false` на обеих нодах. Повторное применение не
   меняет схему; additive-миграции позволяют старому бинарю продолжать
   обслуживание.
-- У kc2t нет отдельного drain endpoint: `/readyz` отвечает 503 только при
-  недоступной PostgreSQL. Для штатного rolling stop уберите ноду из upstream,
-  дождитесь завершения in-flight запросов и остановите kc2t: lease
-  освобождается сразу, HTTP на второй ноде продолжает работать. У portalAWG3
-  собственный drain (`/readyz` 503 и передача фоновой роли) описан в
-  [HA-RUNBOOK.md](HA-RUNBOOK.md); это другой продукт и другой `/readyz`.
+- У kc2t есть собственный drain: `POST /admin/v1/drain` на private listener
+  (`kc2tctl drain`) переводит `/readyz` в 503, а `/healthz` оставляет 200;
+  `POST /admin/v1/resume` возвращает ноду в rotation. Drain не освобождает
+  lease и не обрывает in-flight запросы; после него ноду останавливают штатно.
+  У portalAWG3 собственный drain (`/readyz` 503 и передача фоновой роли); это
+  другой продукт и другой `/readyz`.
 - Не копировать в kc2t из portalAWG3 data VIP, keepalived, NAT shim,
   portal-agent и WireGuard failover: у kc2t нет data plane.
 - Backup и rollback: бинарь, JAR, env, unit, а также client и flow configuration
@@ -337,7 +367,7 @@ Client IP:
 Ограничения:
 
 - Руководство описывает нормативное поведение и порядок внедрения. Результаты
-  приёмки конкретного контура в документе не заявляются.
+  приёмки конкретного контура и подпись релиза в документе не заявляются.
 - `prompt=login` не добавляется OIDC-адаптером portalAWG3 автоматически: fresh
   Telegram challenge на каждый вход в портал не гарантируется. Живая SSO-cookie
   Keycloak пропускает Telegram, а при `{"kc2t":1}` портал требует локальный MFA
@@ -346,8 +376,6 @@ Client IP:
   логином без учёта регистра; автоматического слияния старых дублей нет.
 - Откат БД не автоматизирован; бинарь и flow восстанавливаются из backup, схема
   БД откатывается только отдельным решением администратора.
-- У kc2t нет отдельного drain endpoint; `/readyz` отражает только доступность
-  PostgreSQL.
 
 - [ ] Fresh login с `prompt=login`: пароль → Telegram approve → `acr=kc2t`;
       корректные `preferred_username`, `groups`, `kc2tTelegramId`.
@@ -358,11 +386,13 @@ Client IP:
       выполнен в том же realm, форма не раскрывает наличие пользователя.
 - [ ] Recovery: старый набор отозван после regeneration, новый код работает один
       раз, lockout срабатывает после пяти ошибок.
-- [ ] Proxy/HA: spoofed headers от untrusted peer игнорируются, POST не
-      дублируется, rolling stop и передача lease не оставляют два poller, обе
-      ноды обслуживают кабинет.
-- [ ] Права и изоляция: admin, operator и user получают свои роли, PVE и DNS не
-      получают kc2t flow, повторный playbook даёт `changed=0`.
+- [ ] Proxy/HA: Angie и Cloudflare Tunnel (cloudflared) обслуживают один
+      публичный hostname; spoofed headers от untrusted peer игнорируются, POST
+      не дублируется, rolling stop и передача lease не оставляют два poller,
+      обе ноды обслуживают кабинет.
+- [ ] Права и изоляция: admin, operator и user получают свои роли; realm-wide
+      `browserFlow=kc2t browser` и `kc2t.forgot.url` заданы; повторный запуск
+      конфигурации не даёт drift.
 
 | Симптом | Первая проверка | Документ |
 | --- | --- | --- |

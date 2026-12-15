@@ -6,7 +6,8 @@
 [HA-ACCEPTANCE.md](HA-ACCEPTANCE.md).
 
 Команды выполняются с рабочей станции администратора. `NODE_A` и `NODE_B` —
-адреса нод, `BASE` — web-вход (NLB или VIP), `IFACE` — kernel name интерфейса.
+адреса нод, `BASE` — web-вход (NLB, Angie, Cloudflare Tunnel или VIP), `IFACE` —
+kernel name интерфейса.
 Пароли и токены в команды не подставляйте: DSN читается из `db.dsn`, сессия — из
 cookie.
 
@@ -172,7 +173,7 @@ VRRP — IP protocol 112, не UDP. Правило `udp dport 112` разрыв 
 3. Вернуть вторую ноду standby и убедиться, что VIP не двоится.
 
 `softdog` — локальный watchdog, перезагружает зависшую ноду, но network
-partition не закрывает. Рекомендация (решение владельца не принято): softdog +
+partition не закрывает. Рекомендация (решение о включении ещё не принято): softdog +
 lease/FAULT как дополнительный слой, power fence (IPMI/Proxmox) — для строгого
 split-brain. Пока power fence нет, риск двух data plane на время partition
 остаётся.

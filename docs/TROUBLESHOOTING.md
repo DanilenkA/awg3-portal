@@ -4,6 +4,9 @@
 `journalctl -u portalawg3 -n 100 --no-pager` и
 `journalctl -u portalawg3-approver -n 100 --no-pager`.
 
+Симптомы связки AD DS + Keycloak + kc2t (`acr`, привязка Telegram, proxy, тема
+входа) — в [KC2T-INTEGRATION.md](KC2T-INTEGRATION.md).
+
 ## `/readyz` отвечает 503
 
 Тело ответа — `service.unavailable`, причина в логе:
@@ -17,7 +20,7 @@ journalctl -u portalawg3 -n 50 --no-pager | grep "readiness check failed"
 | Префикс | Причина | Действие |
 | --- | --- | --- |
 | `database:` | PostgreSQL недоступен или неверный DSN | проверить `psql` с тем же DSN, службу PostgreSQL, права роли |
-| `schema:` | версия схемы ниже 19 | применить миграции: [UPGRADE.md](UPGRADE.md) |
+| `schema:` | версия схемы ниже 32 | применить миграции: [UPGRADE.md](UPGRADE.md) |
 
 `/healthz` при этом отвечает 200: он проверяет только процесс.
 
@@ -123,6 +126,12 @@ service account клиента `portalawg3-admin`.
 **Все входят как `user`.** Не приходит claim `groups` или не заданы
 `PORTAL_OIDC_ADMIN_GROUPS` и `PORTAL_OIDC_OPERATOR_GROUPS`.
 
+**404 `auth.provider_disabled` на `/auth/ldap/login`.** Включён
+`PORTAL_AUTH_MODE=oidc`: парольный вход LDAP закрыт, `/auth/providers` показывает
+только OIDC. Блок `PORTAL_LDAP_*` можно оставить для групп, профиля и атрибута
+Telegram. Для парольного входа переключите режим на `mixed` или `ldap`; в `ldap`
+точно так же закрыт OIDC-вход. Проверьте выбранный режим в [IDP.md](IDP.md).
+
 ## Telegram
 
 **`menu_button was not applied by Telegram`.** Домен Mini App не задан в
@@ -148,11 +157,11 @@ chat ID вручную в экране «Пользователи».
 
 **409 `telegram.managed_by_idp`.** Привязкой владеет каталог
 (`PORTAL_TELEGRAM_LINK_SOURCE=idp`). Панель, бот и админский эндпоинт chat не
-меняют: правьте `telegramId` в AD DS. Доступ закрывается отключением учётки в
-панели.
+меняют: правьте `kc2tTelegramId` в AD DS. Доступ закрывается отключением
+учётки в панели.
 
 **Telegram пропал у человека в режиме `idp`.** Проверьте по порядку: атрибут
-`telegramId` заполнен и положителен; claim приходит в ID token (маппер клиента
+`kc2tTelegramId` заполнен и положителен; claim приходит в ID token (маппер клиента
 и федерация LDAP); в аудите есть `telegram.link_conflict` — значит chat занят
 другой учёткой, и разбирать это нужно в AD DS. Событие `telegram.link_invalid`
 означает, что значение не разобралось как число.
@@ -232,7 +241,15 @@ allow-правила без выходной зоны. Правило с `via` �
 
 **Портал не стартует: `PORTAL_HTTP_ADDR must be a loopback address`.** В режимах
 `cloudflared` и `loopback` панель слушает только loopback: коннектор туннеля или
-локальный прокси ходит на `127.0.0.1`.
+локальный прокси ходит на `127.0.0.1`. Для одновременного внутреннего входа
+через Angie/NLB держите Angie на той же ноде и проксируйте в `127.0.0.1:8080`,
+либо переключитесь на `PORTAL_WEB_INGRESS=nlb` с адресом ноды и направьте
+`cloudflared` на этот адрес.
+
+**Cloudflare Tunnel даёт неверный client IP или 403.** Проверьте, что
+`PORTAL_TRUSTED_PROXIES` содержит адрес источника коннектора (`127.0.0.1/32` и
+`::1/128` для локального `cloudflared`), а внешний hostname и `Origin`
+совпадают. Не проксируйте `/metrics` через туннель.
 
 **`/cluster` показывает `topologyMismatch`.** `ha-network.yml` на ноде
 расходится с базой: адрес, uplink или состав `data_vips`. `activate` отвечает

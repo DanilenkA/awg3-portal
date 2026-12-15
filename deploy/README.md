@@ -61,6 +61,10 @@ sudo systemctl reload-or-restart portalawg3-approver
 - `portal.env` — `PORTAL_WEB_INGRESS` выбирает вход: `vip`, `nlb`,
   `cloudflared` или `loopback`. Web VIP обязателен только в `vip`; в
   `cloudflared` и `loopback` `PORTAL_HTTP_ADDR` должен быть loopback-адресом.
+  `cloudflared` публикует панель через Cloudflare Tunnel на каждой ноде; при
+  этом внутренний Angie/NLB может работать одновременно, проксируя в тот же
+  loopback-порт портала (или использовать режим `nlb` с адресом ноды, если NLB
+  ходит в портал напрямую). Подробности — в [docs/HA-INSTALL.md](../docs/HA-INSTALL.md).
 - Keepalived двигает только data VIP. Web-адрес портал не программирует ни в
   одном режиме.
 - NAT-исключения (`except`) и выход в client/mesh-зону настраиваются в панели,

@@ -41,12 +41,12 @@ Angie/nginx-совместимый конфиг, keepalived 2.2. Другие в
 | PostgreSQL | **HA PostgreSQL обязателен для production**: Patroni 3+ с etcd и HAProxy writer `:5432` (или managed HA-кластер). Один PostgreSQL — только тестовый контур: он единая точка отказа. Портал получает только DSN; бэкап, failover, кворум и мониторинг БД — ответственность заказчика |
 | PgBouncer | не поддерживается: transaction pooling ломает `LISTEN` и session advisory locks; нужен прямой DSN до PostgreSQL |
 | `PORTAL_SECRET_KEY` | один и тот же ключ на обеих нодах; при расхождении нода не стартует |
-| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.2 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
+| Схема | в диапазоне `RELEASE.json`; `PORTAL_SCHEMA_MAX` не выше потолка бинаря. Бандл 1.5.3 несёт миграции до `00032` (владелец привязки Telegram) и требует схему 32; `portal migrate` поднимает `cluster_meta.schema.max` |
 | NTP | синхронизация обеих нод; дрейф больше TTL/3 — красный статус |
 | Control-сеть | VRRP и `ip rule` по отдельному интерфейсу, не по клиентскому |
 | Общее хранилище | один путь к артефактам на обеих нодах (позже S3) |
 | Power fence | IPMI/Proxmox у заказчика; без него split-brain не закрыт. Softdog — локальный watchdog, не замена fence (см. §7) |
-| NLB/DNS | web-вход — NLB или прокси с двумя upstream; UDP-путь до data VIP — port mapping, port forward или nftables заказчика. Портал этот путь не проверяет |
+| NLB/DNS | web-вход — Angie/NLB с двумя upstream или Cloudflare Tunnel (`cloudflared`); внешний и внутренний входы могут работать одновременно на одном публичном hostname; UDP-путь до data VIP — port mapping, port forward или nftables заказчика. Портал этот путь не проверяет |
 
 Порты: `8080/tcp` портала — только внутренняя сеть; IP protocol 112 (VRRP) —
 control; UDP-порты интерфейсов — наружу только через data VIP; `5432/tcp` —
@@ -191,6 +191,24 @@ VIP data plane; путь до него обеспечивает заказчик
 клиента. `PORTAL_PUBLIC_URL` задаёт адрес, который открывают пользователи, и
 работает во всех режимах.
 
+**Cloudflare Tunnel.** В режиме `cloudflared` портал слушает только loopback;
+на каждой ноде `cloudflared` публикует один внешний hostname и проксирует в
+`http://127.0.0.1:8080`. TLS завершается на стороне Cloudflare. В
+`PORTAL_TRUSTED_PROXIES` добавьте `127.0.0.1/32` и `::1/128` для локального
+коннектора; для коннектора в контейнере — его адрес или узкую подсеть. Туннель
+не должен проксировать `/metrics`.
+
+**Cloudflare Tunnel + Angie/NLB одновременно.** Внутренний контур может
+одновременно работать через Angie/NLB на том же публичном hostname: внешний
+DNS ведёт на Cloudflare и `cloudflared`, внутренний split-horizon DNS — на
+Angie/NLB. Angie ставится на каждой ноде, слушает внутренний адрес и проксирует
+в тот же `127.0.0.1:8080`, а NLB балансирует между Angie обеих нод. В
+`PORTAL_WEB_INGRESS=cloudflared` портал остаётся на loopback;
+`PORTAL_TRUSTED_PROXIES` перечисляет loopback-адреса Angie и `cloudflared`. Если
+NLB ходит напрямую в портал, используйте режим `nlb` с адресом ноды в
+`PORTAL_HTTP_ADDR`, а `cloudflared` направьте на тот же адрес и добавьте
+источник коннектора в доверенные proxy.
+
 `approver.env` получает те же `PORTAL_DB_DSN_FILE`, токен бота, публичный URL,
 `PORTAL_HA_ENABLED=true`, `PORTAL_NODE_ID` (свой на каждой ноде),
 `PORTAL_HA_PEERS` и `PORTAL_APPROVER_METRICS_ADDR=127.0.0.1:9101`. Без
@@ -312,7 +330,7 @@ submit; запрета на пересечение нет, но состав с�
 отвечать. Он не заменяет power fence и не закрывает network partition: при
 разрыве сети обе ноды живы, и softdog не срабатывает.
 
-Рекомендация (решение владельца не принято): softdog + lease/FAULT как
+Рекомендация (решение о включении ещё не принято): softdog + lease/FAULT как
 дополнительный слой, power fence (IPMI/Proxmox) — для строгого split-brain.
 Пока power fence нет, на время partition возможны два data plane; lease снижает
 риск, но не устраняет.
@@ -330,7 +348,10 @@ sudo systemctl enable --now angie
 Пример — полный конфиг с `listen 8080` и двумя upstream. TLS терминирует NLB
 заказчика; чтобы терминировать его на Angie, раскомментируйте `listen 443 ssl`
 и пути к сертификатам. `max_fails=1 fail_timeout=10s` — пассивная проверка,
-`proxy_buffering off` и `proxy_read_timeout 1h` — для SSE.
+`proxy_buffering off` и `proxy_read_timeout 1h` — для SSE. В схеме с
+одновременным Cloudflare Tunnel Angie на каждой ноде слушает внутренний адрес
+(не loopback-порт портала) и проксирует в `127.0.0.1:8080`; заголовки клиента
+Angie перезаписывает значением `$remote_addr`, а не `$proxy_add_x_forwarded_for`.
 
 Если Angie не установлена, тот же файл проверяется `nginx -t` (Angie —
 форк nginx с общим языком конфигурации). Для production используйте Angie.
@@ -338,7 +359,9 @@ sudo systemctl enable --now angie
 ## 9. PostgreSQL, Patroni и HAProxy
 
 HA PostgreSQL обязателен для production. Один PostgreSQL — только тестовый
-контур: он единая точка отказа, и доступность 99% на нём не заявляется.
+контур: он единая точка отказа; доступность 99,9% на таком контуре не
+гарантируется (99,9% — прогнозируемая оценка при нормальной эксплуатации с HA
+PostgreSQL, power fence, проверенным путём до data VIP и исправным web-входом).
 Портал получает только DSN; бэкап, failover, кворум и мониторинг БД —
 ответственность заказчика или инфраструктурной команды.
 

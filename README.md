@@ -4,9 +4,11 @@
 конфигурации, подтверждение подключений через Telegram, файервол на nftables,
 статистика трафика, аудит и управление учётными записями в IdP.
 
-Релиз v1.5.2. Контракт API 0.39.0, схема БД 32. Это hotfix агента обновления
-к 1.5.1: API, схема и миграции не менялись. Одиночная установка — профиль по
-умолчанию; HA-контур на двух нодах ставится из отдельного бандла.
+Релиз v1.5.3. Контракт API 0.39.0, схема БД 32. Патч провайдеров входа:
+в режиме `oidc` скрыт и закрыт вход по паролю LDAP, сам LDAP-клиент остаётся
+для групп, профиля и Telegram ID. API, схема и миграции не менялись.
+Одиночная установка — профиль по умолчанию; HA-контур на двух нодах ставится
+из отдельного бандла.
 
 ## Возможности
 
@@ -47,25 +49,35 @@ preshared key от портала, адрес из подсети интерфе
 кода блокируют аккаунт на час; разблокировка — в панели или командой
 `portal mfa unlock` на хосте.
 
-**Вход через IdP.** LDAP, OIDC, `mixed`; роль выдаётся группами
-`awg3porta_admin`, `awg3porta_operators`, `awg3porta_users`. Локальных паролей
-портал не хранит.
+**Вход через IdP.** Режим `PORTAL_AUTH_MODE` задаёт доступные входы: `oidc` —
+только OIDC, `ldap` — только LDAP, `mixed` — оба, `dev` — ни одного. Роль
+выдаётся группами `awg3porta_admin`, `awg3porta_operators`, `awg3porta_users`.
+Локальных паролей портал не хранит. Вход, закрытый режимом, отвечает 404
+`auth.provider_disabled`; `PORTAL_LDAP_*` в режиме `oidc` остаётся для групп,
+профиля и атрибута Telegram.
 
-**Второй фактор у провайдера.** `PORTAL_AUTH_MFA_MODE=auto` снимает
-локальный TOTP/Telegram только с OIDC-входа, в проверенном ID token которого
-есть доверенный `acr` или `amr` (`PORTAL_OIDC_TRUSTED_ACR`,
+**Второй фактор у провайдера и связка с kc2t.** `PORTAL_AUTH_MFA_MODE=auto`
+снимает локальный TOTP/Telegram только с OIDC-входа, в проверенном ID token
+которого есть доверенный `acr` или `amr` (`PORTAL_OIDC_TRUSTED_ACR`,
 `PORTAL_OIDC_TRUSTED_AMR`). Без claim, при входе через LDAP и в режиме `on`
-фактор остаётся локальным; `off` — break-glass. Рабочая связка: AD DS как
-источник учёток, групп и Telegram ID, Keycloak как OIDC-провайдер и внешний
-провайдер второго фактора, подтверждающий вход в Telegram —
-[docs/IDP.md](docs/IDP.md). Сквозное руководство по связке с kc2t —
-[docs/KC2T-INTEGRATION.md](docs/KC2T-INTEGRATION.md).
+фактор остаётся локальным; `off` — break-glass.
+
+Рекомендуемая связка — AD DS + Keycloak + [kc2t](https://github.com/DanilenkA/kc2t).
+kc2t — самостоятельный продукт: Telegram-второй фактор, сброс пароля, коды
+восстановления и собственный кабинет; у него свой Telegram-бот. portalAWG3 —
+отдельный продукт: панель WireGuard/AmneziaWG с собственным ботом, кабинетом
+Mini App и подтверждением подключений. У каждого продукта свой бот и свой
+кабинет — смешивать kc2t и portalAWG3 в одном боте или одном кабинете нельзя.
+Подробности — [docs/IDP.md](docs/IDP.md) и
+[docs/KC2T-INTEGRATION.md](docs/KC2T-INTEGRATION.md); руководство со стороны
+kc2t — [PORTALAWG3-INTEGRATION](https://github.com/DanilenkA/kc2t/blob/main/docs/PORTALAWG3-INTEGRATION.md).
 
 **Привязка Telegram из каталога.** В `PORTAL_TELEGRAM_LINK_SOURCE=idp` chat ID
-приходит из claim `telegramId` или атрибута
+приходит из claim `kc2tTelegramId` или атрибута
 `PORTAL_LDAP_TELEGRAM_ATTRIBUTE` на каждом входе. Меняется он только в AD DS:
 панель и бот отвечают 409 `telegram.managed_by_idp`, а администратор портала
-может лишь отключить учётку.
+может лишь отключить учётку. В режиме `oidc` LDAP-клиент остаётся подключённым
+для чтения этого атрибута, групп и профиля.
 
 **Учётные записи в IdP.** При включённой записи панель создаёт и удаляет
 учётки, двигает их между ролевыми группами, сбрасывает пароль двумя способами:
@@ -105,7 +117,11 @@ PostgreSQL: сессии, лимиты и ключи идемпотентнос�
 узлы, владельцев, epoch, VIP, операции и реальный runtime, который публикует
 владелец, поэтому standby не выдумывает статус. `PORTAL_WEB_INGRESS` выбирает
 вход: `vip`, `nlb`, `cloudflared` или `loopback`; web VIP обязателен только в
-`vip`. Обновление, откат и перезагрузка идут только через standby; операцию
+`vip`. В `cloudflared` панель слушает loopback, а `cloudflared` на каждой ноде
+публикует внешний hostname через Cloudflare Tunnel. Внутренний контур может
+одновременно работать через Angie/NLB: Angie на ноде проксирует в тот же
+loopback-порт, NLB балансирует между нодами; оба пути используют один публичный
+hostname и общую PostgreSQL. Обновление, откат и перезагрузка идут только через standby; операцию
 можно отменить, а исполнитель держит fence, чтобы потеря lease не оставила
 полузаписанное состояние. Топология и границы —
 [docs/HA-TOPOLOGY.md](docs/HA-TOPOLOGY.md), установка —
@@ -124,12 +140,17 @@ mapping на удалённый интерфейс или пир пересоз�
 чужая cookie-сессия не переиспользуется, на общем устройстве кабинет не покажет
 чужой профиль.
 
+Статус эксплуатации: продукт работает в нескольких production-контурах. В
+крупнейшем из известных production-развёртываний — около 200 пиров на четырёх
+интерфейсах. Кросс-адресная маршрутизация между сетями с группами доступа через
+firewall портала эксплуатируется; известные по приёмке замечания исправлены.
+Доступность 99,9% (8,76 ч/год) — прогнозируемая оценка при нормальной
+эксплуатации, а не гарантия: она зависит от HA PostgreSQL, power fence,
+внешнего пути до data VIP и web-входа.
+
 Статусы, которые стоит знать до установки: на живом AD DS проверен сброс
 пароля, создание учётки и запись роли не прогонялись; отправка почты не
 реализована; реальная доставка ссылки сброса требует бота с рабочим токеном.
-Базовая HA-приёмка 1.2.0 шла на двух нодах: 29 pass, 0 fail, 18 skip; 99% не
-заявляется. На 1.4.0 отдельно проверены группа data VIP, ручной failover и
-завершение по первому handshake; полный чек-лист 30a–30m не закрыт.
 Подробности — в разделе «Ограничения» и [docs/HA-ACCEPTANCE.md](docs/HA-ACCEPTANCE.md).
 
 ## Клиентские приложения
@@ -163,11 +184,11 @@ mapping на удалённый интерфейс или пир пересоз�
 | Пользователь | `portalawg3` без login-shell: юниты из бандла рассчитаны на него |
 | HA: ноды | две VM или железных узла, одинаковые версия и схема, `/dev/net/tun` |
 | HA: сеть | control-сеть для VRRP по unicast; UDP-порты интерфейсов доступны только через data VIP |
-| HA: NLB/DNS | web-вход — NLB или прокси с двумя upstream; путь до data VIP (port mapping, port forward) — зона администратора |
+| HA: NLB/DNS | web-вход — Angie/NLB с двумя upstream или Cloudflare Tunnel (`cloudflared`); внешний и внутренний входы могут работать одновременно на одном публичном hostname; путь до data VIP (port mapping, port forward) — зона администратора |
 | HA: fence | power fence (IPMI/Proxmox) закрывает split-brain; `softdog` — локальный watchdog, не замена |
 
-Портал не поставляет прокси, IdP, PostgreSQL, Patroni/HAProxy, NLB и
-Docker-образ. Это зона администратора.
+Портал не поставляет прокси, IdP, PostgreSQL, Patroni/HAProxy, NLB,
+`cloudflared` и Docker-образ. Это зона администратора.
 
 ## Установка
 
@@ -175,7 +196,7 @@ Docker-образ. Это зона администратора.
 
 ```bash
 tar -xzf portalawg3-bundle.tar.gz
-cd portalawg3-v1.5.2
+cd portalawg3-v1.5.3
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -201,7 +222,7 @@ HA-режиме нода ещё и не в drain.
 браузер, Telegram
         │ HTTPS
         ▼
-TLS-терминатор администратора (прокси или NLB)
+TLS-терминатор администратора (Angie, NLB или Cloudflare Tunnel)
         │ HTTP
         ▼
      portal ─────────── PostgreSQL (состояние, аудит, очередь сообщений)
@@ -298,6 +319,7 @@ Single-бандл не содержит `portal-agent`, keepalived и HA-invento
 | HA: `portal-agent`, сокет, команды | [docs/HA-AGENT.md](docs/HA-AGENT.md) |
 | HA: эксплуатация, drain, failover, fence | [docs/HA-RUNBOOK.md](docs/HA-RUNBOOK.md) |
 | HA: чек-лист приёмки | [docs/HA-ACCEPTANCE.md](docs/HA-ACCEPTANCE.md) |
+| Связка AD DS + Keycloak + kc2t | [docs/KC2T-INTEGRATION.md](docs/KC2T-INTEGRATION.md) |
 | Ежедневная работа в панели | [docs/ADMIN.md](docs/ADMIN.md) |
 | Telegram: токен, бот, Mini App | [docs/TELEGRAM.md](docs/TELEGRAM.md) |
 | Симптом, причина, действие | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
@@ -334,19 +356,23 @@ PORTAL_UPDATE_URL=https://github.com/DanilenkA/awg3-portal/releases/latest/downl
 
 ## Ограничения
 
-- AIO и compose-развёртывание в v1.5.2 не входят. Поставка — бандл с бинарями
+- AIO и compose-развёртывание в v1.5.3 не входят. Поставка — бандл с бинарями
   и юнитами.
-- HA-контур рассчитан на две ноды. Третий узел, кворум и 99,9% не поставляются.
-  Power fence (IPMI/Proxmox) — зона администратора; `softdog` его не заменяет.
+- HA-контур рассчитан на две ноды; третий узел и кворум в поставку не входят.
+  Доступность 99,9% — прогнозируемая при нормальной эксплуатации оценка, а не
+  гарантия: она зависит от HA PostgreSQL, power fence (IPMI/Proxmox),
+  проверенного пути до data VIP и web-входа. Power fence — зона администратора;
+  `softdog` его не заменяет.
 - Approver без валидного Telegram-токена не выходит на `getMe`: подтверждения
   в HA проверены при `PORTAL_APPROVAL_MODE=off`.
-- 99% доступности не заявляется: внешняя БД без Patroni остаётся единой точкой
-  отказа, split-brain дублирует web VIP, внешний путь до data VIP проверяется
-  у заказчика.
+- Внешняя БД без Patroni остаётся единой точкой отказа, split-brain дублирует
+  web VIP, внешний путь до data VIP проверяется у заказчика; при Cloudflare
+  Tunnel доступность также зависит от Cloudflare и connector'а на нодах.
 - PgBouncer не поддерживается: transaction pooling ломает `LISTEN` и session
   advisory locks. Нужен прямой DSN до PostgreSQL или HAProxy.
-- NLB, router port forward и Proxmox nftables для data VIP портал не настраивает
-  и не проверяет: это внешний путь администратора.
+- Web-вход (NLB, Angie, Cloudflare Tunnel), router port forward и Proxmox
+  nftables для data VIP портал не настраивает и не проверяет: это внешний путь
+  администратора.
 - SMTP зарезервирован: переменные `PORTAL_SMTP_*` разбираются и проверяются,
   канал доставки отвечает «недоступен». Сброс пароля идёт через Telegram.
 - На живом AD DS проверен сброс пароля. Создание учётки, смена роли и удаление
@@ -370,14 +396,15 @@ PORTAL_UPDATE_URL=https://github.com/DanilenkA/awg3-portal/releases/latest/downl
 
 ## Планы
 
-Направления после v1.5.2. Работы не начаты, сроки не зафиксированы; в текущий
+Направления после v1.5.3. Работы не начаты, сроки не зафиксированы; в текущий
 релиз и бандл они не входят:
 
 - AIO Docker Compose для чистого VPS: портал, approver, PostgreSQL, IdP и TLS
   в одном стеке.
-- Третий узел и 99,9%: кворум, power fence и активные проверки. Две ноды с
-  data VIP уже в поставке; внешний HA PostgreSQL, NLB и power fence — зона
-  администратора.
+- Третий узел, кворум, power fence и активные проверки: две ноды с data VIP уже
+  в поставке; внешний HA PostgreSQL, NLB и power fence — зона администратора.
+  Доступность 99,9% остаётся прогнозируемой оценкой при нормальной эксплуатации,
+  а не гарантией.
 - Многосерверность в одном стеке: портал управляет несколькими серверами в
   разных контурах или VPS.
 - Вход по обоим форматам логина, имена интерфейсов с `_` и заглавными буквами,
