@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: portalAWG3 API
-  version: 0.39.0
+  version: 0.41.0
   description: |
     HTTP contract of the portalAWG3 control plane.
 
@@ -5618,6 +5618,14 @@ components:
             Name of the interface the peer belongs to. The user role receives no
             interface list, so this field is how its screens name the
             interface without a second request.
+        interfaceType:
+          type: string
+          enum:
+            - wireguard
+            - amneziawg
+          description: |
+            Type of the interface the peer belongs to. The panel uses it without
+            fetching the interface list, which the user role does not receive.
         ownerUserId:
           type: string
           format: uuid
@@ -5641,6 +5649,28 @@ components:
         extraAllowedIps:
           type: string
           description: Comma-separated routes behind the peer accepted by the server.
+        extraEndpoint:
+          type: string
+          description: |
+            Server-side preferred per-peer endpoint in the canonical form
+            IPv4:port, supported for both interface types. Empty means the
+            daemon keeps its ordinary roaming behaviour. A non-empty address is
+            the preferred route: the server sends to it whenever the peer has
+            no valid activity from another address. When the peer is validly
+            seen from another address, the daemon temporarily uses that source
+            address and returns to extraEndpoint after the activity fades.
+            This is a server setting only: the client .conf keeps the endpoint
+            derived from the interface and never changes because of it.
+          example: "203.0.113.10:51820"
+        currentEndpoint:
+          type: string
+          nullable: true
+          readOnly: true
+          description: |
+            Endpoint the running interface daemon currently reports for the
+            peer. It can temporarily differ from extraEndpoint after a valid
+            roaming and is read-only: the stored extraEndpoint is the source of
+            truth for writes. Null when the interface has no live peer status.
         persistentKeepalive:
           type: integer
           minimum: 0
@@ -5958,6 +5988,15 @@ components:
           default: "0.0.0.0/0, ::/0"
         extraAllowedIps:
           type: string
+        extraEndpoint:
+          type: string
+          description: |
+            Optional server-side preferred per-peer endpoint in the form
+            IPv4:port, port 1..65535. Omitted or empty means no preferred
+            endpoint is pinned and the daemon keeps its ordinary roaming
+            behaviour. Both interface types accept a value, and it cannot be
+            combined with approvalRequired.
+          example: "203.0.113.10:51820"
         persistentKeepalive:
           type: integer
           minimum: 0
@@ -6011,6 +6050,16 @@ components:
           type: string
         extraAllowedIps:
           type: string
+        extraEndpoint:
+          type: string
+          description: |
+            Server-side preferred per-peer endpoint in the form IPv4:port, port
+            1..65535. Omitted keeps the stored value, an empty string clears
+            it, and a non-empty value replaces it. Both interface types accept
+            a value, and the final state cannot combine it with
+            approvalRequired: clearing approval and setting the endpoint in one
+            request is valid, while the reverse pair is rejected with 422.
+          example: "203.0.113.10:51820"
         persistentKeepalive:
           type: integer
           minimum: 0

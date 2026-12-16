@@ -3,6 +3,53 @@
 Список изменений по возможностям. Версия контракта API и версия схемы БД
 указаны в разделе релиза.
 
+## v1.6.1 — 2026-12-17
+
+Контракт API 0.41.0, схема БД 33 (новых миграций нет). `ExtraEndpoint` стал
+приоритетным маршрутом с временным roaming и fallback-пробой; разрешён для
+WireGuard и AmneziaWG.
+
+### Гибкий ExtraEndpoint
+
+- `wg.Manager` ведёт runtime-политику поверх штатного `amneziawg-go`: пока пир
+  с непустым `extraEndpoint` активен с другого адреса, сервер временно
+  использует source-адрес валидного handshake/пакетов; после затухания
+  активности возвращает endpoint на `extraEndpoint` одиночным UAPI set без
+  сброса соседей.
+- Fallback-проба: если приоритетный адрес не отвечает, handshake устарел и
+  растёт `tx_bytes`, Manager на короткое окно пробует последний roaming-адрес
+  и возвращается к приоритету с cooldown при неудаче.
+- Пустой `extraEndpoint` — прежний dynamic roaming. Демон не форкался; состояние
+  политики живёт в памяти Manager и сбрасывается полным apply/рестартом.
+- `ExtraEndpoint` разрешён для `wireguard` и `amneziawg`; несовместимость с
+  `approvalRequired` сохранена в API, UI и CHECK. Смена A→B — точечный
+  `AddPeer`, очистка A→пусто — `replace_peer`; клиентский `.conf` не меняется.
+- Для HA-нод нужен обновлённый `portal-agent` из HA-бандла: политика встроена
+  в `wg.Manager`.
+
+## v1.6.0 — 2026-12-16
+
+Контракт API 0.40.0, схема БД 33. Добавлен серверный per-peer `ExtraEndpoint`
+только для WireGuard-интерфейсов; миграция `00033`.
+
+### WireGuard ExtraEndpoint
+
+- Поле `peers.extra_endpoint` (`text NOT NULL DEFAULT ''`) и CHECK-инвариант:
+  непустой endpoint запрещён вместе с `approval_required = true`.
+- API: `extraEndpoint` в `Peer`, `PeerCreate`, `PeerUpdate`; `interfaceType` и
+  read-only `currentEndpoint` в `Peer`; контракт 0.40.0.
+- Валидация: literal `IPv4:порт`, порт 1..65535; hostname, IPv6,
+  IPv4-mapped, zone-id, unspecified/multicast/broadcast отклоняются;
+  `PeerUpdate` с пустой строкой сбрасывает значение.
+- `buildPeerSpec` передаёт endpoint в UAPI; ротация ключей сохраняет endpoint;
+  клиентский `.conf` и серверный экспорт не меняются.
+- Очистка A→пусто — атомарным remove+add одного пира в `wg.Manager`, команде
+  агента `replace_peer` и HA-runtime. Старый агент на `replace_peer` получает
+  `invalid_request` и fallback полным apply.
+- UI: поле `ExtraEndpoint`, подсказка «Не менять без необходимости»,
+  блокировка/снятие approval, отдельный read-only «Текущий endpoint»; RU/EN.
+- Аудит: `extra_endpoint` в деталях и списке изменённых полей.
+
 ## v1.5.5 — 2026-12-16
 
 Контракт API 0.39.0, схема БД 32. Исправление отображения активности пиров;

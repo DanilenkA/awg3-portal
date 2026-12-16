@@ -43,7 +43,7 @@ portalAWG3 --OIDC--> Keycloak --kc2t provider--> kc2t
 - Telegram confirmation/reset: kc2t → Telegram Bot API → чат пользователя;
   approve или кнопка подтверждения → kc2t. Страницы `/forgot`, `/forgot/wait`,
   `/reset/{token}`, `/tma` и кабинет обслуживает kc2t.
-- Запросы к БД: portalAWG3 → PostgreSQL (схема 32), kc2t → PostgreSQL (схема 5),
+- Запросы к БД: portalAWG3 → PostgreSQL (схема 33), kc2t → PostgreSQL (схема 5),
   Keycloak → своя БД. Компоненты не делят схему и не читают базу друг друга.
 
 | Компонент | Владелец данных | Ответственность |

@@ -12,7 +12,7 @@
 | [IDP.md](IDP.md) | администратор IdP | LDAP, AD DS, Keycloak, роли, запись в каталог |
 | [KC2T-INTEGRATION.md](KC2T-INTEGRATION.md) | администратор IdP и сервера | связка AD DS + Keycloak + kc2t: realm, flow, proxy, HA, приёмка; [публичный kc2t](https://github.com/DanilenkA/kc2t) |
 | [TELEGRAM.md](TELEGRAM.md) | администратор | токен бота, профиль, Mini App, доставка |
-| [API.md](API.md) | интегратор, разработчик | контракт 0.39.0: вход, ошибки, эндпоинты |
+| [API.md](API.md) | интегратор, разработчик | контракт 0.41.0: вход, ошибки, эндпоинты |
 | [SECURITY.md](SECURITY.md) | администратор безопасности | модель угроз, секреты, hardening |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | администратор сервера | что делать, если |
 | [HA-INSTALL.md](HA-INSTALL.md) | администратор сервера | установка двух нод, HA PostgreSQL, VIP |
@@ -23,7 +23,7 @@
 | [HA-ACCEPTANCE.md](HA-ACCEPTANCE.md) | администратор, приёмка | чек-лист, статус и границы приёмки |
 | [MIGRATION-V2.md](MIGRATION-V2.md) | администратор v2 | перенос данных из awg-portal 2.x |
 | [STATISTICS.md](STATISTICS.md) | администратор | периоды, агрегаты, retention |
-| [ROADMAP.md](ROADMAP.md) | архитектор, администратор | что закрыто в v1.5.5 и что осталось |
+| [ROADMAP.md](ROADMAP.md) | архитектор, администратор | что закрыто в v1.6.1 и что осталось |
 
 Порядок первого чтения: `INSTALL.md` → `IDP.md` → `TELEGRAM.md` → `ADMIN.md`.
 Остальное — по мере задач.
