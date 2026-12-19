@@ -1,5 +1,7 @@
 # portal-agent: привилегированная служба HA-узла
 
+[English](en/HA-AGENT.md) · Русский
+
 Документ описывает, что делает `portal-agent`, какие права ему
 нужны, как он общается с порталом и что проверять при отказе. Установка —
 [HA-INSTALL.md](HA-INSTALL.md); топология — [HA-TOPOLOGY.md](HA-TOPOLOGY.md).

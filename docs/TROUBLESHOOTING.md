@@ -1,5 +1,7 @@
 # Что делать, если
 
+[English](en/TROUBLESHOOTING.md) · Русский
+
 Симптом → причина → действие. Для каждого случая сначала смотрите журнал:
 `journalctl -u portalawg3 -n 100 --no-pager` и
 `journalctl -u portalawg3-approver -n 100 --no-pager`.

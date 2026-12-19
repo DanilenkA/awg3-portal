@@ -1,5 +1,7 @@
 # Интеграция kc2t с AD DS, Keycloak и portalAWG3
 
+[English](en/KC2T-INTEGRATION.md) · Русский
+
 kc2t — самостоятельный продукт (публичный репозиторий
 [DanilenkA/kc2t](https://github.com/DanilenkA/kc2t), актуальный релиз v0.1.0);
 это руководство описывает необязательную интеграцию с portalAWG3 и не

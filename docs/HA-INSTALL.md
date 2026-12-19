@@ -1,5 +1,7 @@
 # Установка HA-контура из бандла
 
+[English](en/HA-INSTALL.md) · Русский
+
 Руководство для администратора, который ставит две ноды портала за
 Angie с общим PostgreSQL. Одиночная установка — [INSTALL.md](INSTALL.md); она
 не требует `portal-agent`, keepalived и VIP. Топология и границы —

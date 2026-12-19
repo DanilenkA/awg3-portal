@@ -1,5 +1,7 @@
 # HA-RUNBOOK: эксплуатация двухнодового контура
 
+[English](en/HA-RUNBOOK.md) · Русский
+
 Ежедневные проверки и действия при отказах. Установка —
 [HA-INSTALL.md](HA-INSTALL.md), топология — [HA-TOPOLOGY.md](HA-TOPOLOGY.md),
 обновление — [HA-UPGRADE.md](HA-UPGRADE.md), приёмка —

@@ -1,5 +1,7 @@
 # Обновление, откат и бэкап
 
+[English](en/UPGRADE.md) · Русский
+
 Это руководство описывает single-ноду. HA-контур обновляется через standby по
 [HA-UPGRADE.md](HA-UPGRADE.md): там порядок нод, drain, откат, проверка подписи
 и отдельное обновление `portal-agent`. В `make release-ha` рядом с single

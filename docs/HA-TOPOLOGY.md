@@ -1,5 +1,7 @@
 # HA-топология portalAWG3
 
+[English](en/HA-TOPOLOGY.md) · Русский
+
 Документ описывает контур, который собирается из
 `portalawg3-<версия>-ha-bundle.tar.gz`. Установка — [HA-INSTALL.md](HA-INSTALL.md),
 обновление — [HA-UPGRADE.md](HA-UPGRADE.md), агент — [HA-AGENT.md](HA-AGENT.md),
