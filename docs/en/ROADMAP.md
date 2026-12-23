@@ -2,11 +2,21 @@
 
 [Русский](../ROADMAP.md) · English
 
-Below is what is closed by v1.6.1 and which directions remain open. Deadlines
+Below is what is closed by v1.6.2 and which directions remain open. Deadlines
 and estimates are not fixed; open items are not included in the current release
 or bundle.
 
 ## Closed
+
+### v1.6.2
+
+**Quiet Console WebUI.** Visual redesign of the panel without changing the API,
+database schema or product logic: new light and dark theme tokens, local Manrope
+and JetBrains Mono fonts, a dark sidebar with grouped sections, and a light
+header with breadcrumbs. All pages and dialogs moved to the shared components
+for tables, tabs, tiles, filters and forms; on mobile, tables turn into cards.
+Peer actions are grouped in the "More" menu while every operation is kept. API
+contract 0.41.0, schema 33, no migrations.
 
 ### v1.6.1
 

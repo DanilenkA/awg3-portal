@@ -101,8 +101,8 @@ directory disappears only on reboot. `StateDirectory=portalawg3` creates
 ## Step 1. Verify the bundle
 
 ```bash
-tar -xzf portalawg3-v1.6.1-bundle.tar.gz
-cd portalawg3-v1.6.1
+tar -xzf portalawg3-v1.6.2-bundle.tar.gz
+cd portalawg3-v1.6.2
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -431,7 +431,7 @@ button from it. The portal does not read this address.
 
 ## Step 6. Migrations
 
-The schema is upgraded to version 32. The bundle does not contain SQL files:
+The schema is upgraded to version 33. The bundle does not contain SQL files:
 the portal applies them itself.
 
 ```bash
@@ -457,7 +457,7 @@ Version check:
 psql "$DSN" -Atc "select max(version_id) from goose_db_version"
 ```
 
-Expected: `32`.
+Expected: `33`.
 
 Data VIP groups and placement groups (1.4.0) are created in the panel, without
 environment variables. Overlap between these groups is allowed: both groups are
@@ -468,12 +468,12 @@ prohibition, but you choose membership with the merge in mind.
 ## Step 7. Binaries and units
 
 ```bash
-cd /tmp/portalawg3-v1.6.1
-sudo install -d -m 0755 /opt/portalawg3/releases/v1.6.1/bin
-sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.6.1/bin/
-sudo ln -sfn /opt/portalawg3/releases/v1.6.1/bin/portal /usr/local/bin/portal
-sudo ln -sfn /opt/portalawg3/releases/v1.6.1/bin/approver /usr/local/bin/approver
-sudo ln -sfn /opt/portalawg3/releases/v1.6.1/bin/amneziawg-go /usr/local/bin/amneziawg-go
+cd /tmp/portalawg3-v1.6.2
+sudo install -d -m 0755 /opt/portalawg3/releases/v1.6.2/bin
+sudo install -m 0755 bin/portal bin/approver bin/amneziawg-go /opt/portalawg3/releases/v1.6.2/bin/
+sudo ln -sfn /opt/portalawg3/releases/v1.6.2/bin/portal /usr/local/bin/portal
+sudo ln -sfn /opt/portalawg3/releases/v1.6.2/bin/approver /usr/local/bin/approver
+sudo ln -sfn /opt/portalawg3/releases/v1.6.2/bin/amneziawg-go /usr/local/bin/amneziawg-go
 sudo install -m 0644 deploy/telegram-bot.yaml /usr/local/deploy/telegram-bot.yaml
 sudo install -D -m 0644 deploy/bot/avatar.png /usr/local/deploy/bot/avatar.png
 ```
@@ -501,7 +501,7 @@ The built SPA is included in the bundle; Node is not needed on the target
 machine:
 
 ```bash
-cd /tmp/portalawg3-v1.6.1
+cd /tmp/portalawg3-v1.6.2
 sudo install -d -m 0755 /opt/portalawg3/frontend
 sudo rm -rf /opt/portalawg3/frontend/*
 sudo cp -a frontend/. /opt/portalawg3/frontend/

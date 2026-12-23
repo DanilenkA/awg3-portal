@@ -107,6 +107,15 @@ Interfaces come up again on restart: the portal rereads state from the database
 and applies it to the daemons. Peer handshakes are interrupted during the
 restart; clients reconnect on their own.
 
+## Path 1.6.1 → 1.6.2
+
+1.6.2 is a visual redesign of the WebUI: API contract 0.41.0, database schema 33
+and the agent protocol are unchanged, there are no migrations and `portal migrate`
+is not required. Upgrade standby, then fail over the interfaces and upgrade the
+former owner. Keep the binary, agent and `frontend/` on the same version 1.6.2:
+an old SPA on a new bundle and a new SPA on an old binary have not been tested.
+Schema rollback to 1.6.1 is allowed.
+
 ## Path 1.5.5 → 1.6.1
 
 1.6.1 adds per-peer `ExtraEndpoint` for WireGuard and AmneziaWG with temporary
@@ -327,6 +336,7 @@ release.
 
 | Binary | Requires schema |
 | --- | --- |
+| 1.6.2 | at least 33 |
 | 1.6.1 | at least 33 |
 | 1.6.0 | at least 33 |
 | 1.5.5 | at least 32 |

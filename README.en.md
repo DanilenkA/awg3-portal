@@ -6,9 +6,12 @@ WireGuard and AmneziaWG 3.1 management panel: interfaces and peers, client
 configurations, connection approval via Telegram, an nftables firewall, traffic
 statistics, audit and account management in the IdP.
 
-Release v1.6.1. API contract 0.41.0, database schema 33. Added an optional
-server-side per-peer `ExtraEndpoint` (`IPv4:port`) for WireGuard and AmneziaWG:
-a preferred endpoint with temporary roaming. A valid peer from another address is
+Release v1.6.2. API contract 0.41.0, database schema 33. Version 1.6.2
+refreshes the WebUI: a dark sidebar with grouped sections, a light workspace,
+unified tables and mobile cards, sectioned forms and dialogs, a peer actions
+menu, and updated light and dark themes. An optional server-side per-peer
+`ExtraEndpoint` (`IPv4:port`) works for WireGuard and AmneziaWG as a preferred
+endpoint with temporary roaming. A valid peer from another address is
 temporarily used for the connection, after activity fades the endpoint returns
 to the configured endpoint, and when the preferred endpoint is unavailable there is a
 fallback probe of the last roaming address. The value is stored in the database,
@@ -181,13 +184,17 @@ other; Amnezia JSON opens in AmneziaVPN 5.x.
 
 ## Screenshots
 
-Demo data: three accounts with administrator, operator and user roles.
+Demo data from the v1.6.2 panel.
 
-![WireGuard interface: peer awaiting approval](docs/screenshots/interface-peer.png)
+![Sign in](docs/screenshots/login.png)
+
+![Interfaces: summary tiles and table](docs/screenshots/interfaces.png)
+
+![Peers: filters, statuses and actions](docs/screenshots/peers.png)
+
+![New peer: form sections](docs/screenshots/peer-dialog.png)
 
 ![Files section: client applications](docs/screenshots/files.png)
-
-![Users and roles](docs/screenshots/users.png)
 
 ## Requirements
 
@@ -214,7 +221,7 @@ Short path on a clean server with PostgreSQL, IdP and TLS ready:
 
 ```bash
 tar -xzf portalawg3-bundle.tar.gz
-cd portalawg3-v1.6.1
+cd portalawg3-v1.6.2
 sha256sum -c SHA256SUMS
 bin/portal -version
 ```
@@ -393,7 +400,7 @@ next to each release under AGPL-3.0-only; build instructions are in the archive.
 
 ## Limitations
 
-- AIO and compose deployment are not included in v1.6.1. The distribution is a
+- AIO and compose deployment are not included in v1.6.2. The distribution is a
   bundle with binaries and units.
 - Upgrades via Web UI are supported by agent 1.5.4 and newer; a node with the
   old agent 1.5.2/1.5.3 must first be upgraded manually with the HA bundle or
@@ -442,7 +449,7 @@ next to each release under AGPL-3.0-only; build instructions are in the archive.
 
 ## Roadmap
 
-Directions after v1.6.1. Work has not started, deadlines are not fixed; they are
+Directions after v1.6.2. Work has not started, deadlines are not fixed; they are
 not included in the current release or bundle:
 
 - AIO Docker Compose for a clean VPS: portal, approver, PostgreSQL, IdP and TLS

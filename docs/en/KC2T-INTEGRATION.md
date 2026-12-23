@@ -341,7 +341,7 @@ Client IP:
 - Keycloak session availability depends on its Infinispan/JGroups cluster and the shared
   Keycloak database; this is not a guarantee of the kc2t lease. The Keycloak SSO session
   and the kc2t dashboard sealed session are not interchangeable.
-- kc2t uses schema 5 (`00001`…`00005`), portalAWG3 uses schema 32. These are
+- kc2t uses schema 5 (`00001`…`00005`), portalAWG3 uses schema 33. These are
   different migrations and different release boundaries; rolling back the portal schema does not roll back
   kc2t, and vice versa.
 - kc2t migrations are run by one one-shot migrator;

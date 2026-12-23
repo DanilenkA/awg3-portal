@@ -36,7 +36,7 @@ Not in the bundle: `secret.key`, `db.dsn`, the bot token, the release private ke
 | PostgreSQL | **HA PostgreSQL is required for production**: Patroni 3+ with etcd and an HAProxy writer on `:5432` (or a managed HA cluster). A single PostgreSQL is a test deployment only: it is a single point of failure. The portal receives only a DSN; backup, failover, quorum and DB monitoring are the customer's responsibility |
 | PgBouncer | not supported: transaction pooling breaks `LISTEN` and session advisory locks; a direct DSN to PostgreSQL is required |
 | `PORTAL_SECRET_KEY` | the same key on both nodes; if they differ, the node does not start |
-| Schema | within the `RELEASE.json` range; `PORTAL_SCHEMA_MAX` not above the binary's ceiling. Bundle 1.6.1 requires schema 33: migration `00033` (`peers.extra_endpoint`, CHECK with approval) shipped in 1.6.0, and 1.6.1 has no new migrations; `portal migrate` raises `cluster_meta.schema.max` |
+| Schema | within the `RELEASE.json` range; `PORTAL_SCHEMA_MAX` not above the binary's ceiling. Bundle 1.6.2 requires schema 33: migration `00033` (`peers.extra_endpoint`, CHECK with approval) shipped in 1.6.0, and 1.6.2 has no new migrations; `portal migrate` raises `cluster_meta.schema.max` |
 | NTP | both nodes synchronized; drift greater than TTL/3 gives red status |
 | Control network | VRRP and `ip rule` over a separate interface, not the peer-facing one |
 | Shared storage | one path to artifacts on both nodes (S3 later) |

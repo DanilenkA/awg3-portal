@@ -25,7 +25,7 @@ own task; there is no need to read everything in sequence.
 | [HA-ACCEPTANCE.md](HA-ACCEPTANCE.md) | administrator, acceptance | checklist, status and acceptance boundaries |
 | [MIGRATION-V2.md](MIGRATION-V2.md) | v2 administrator | moving data from awg-portal 2.x |
 | [STATISTICS.md](STATISTICS.md) | administrator | periods, aggregates, retention |
-| [ROADMAP.md](ROADMAP.md) | architect, administrator | what is closed in v1.6.1 and what remains |
+| [ROADMAP.md](ROADMAP.md) | architect, administrator | what is closed in v1.6.2 and what remains |
 
 First reading order: `INSTALL.md` → `IDP.md` → `TELEGRAM.md` → `ADMIN.md`. The
 rest as needed.
